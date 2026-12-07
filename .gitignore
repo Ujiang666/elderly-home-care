@@ -1,0 +1,24 @@
+# Local IDE and editor settings
+.idea/
+.vscode/
+*.iml
+
+# Build outputs and frontend dependencies
+**/target/
+**/build/
+**/dist/
+**/node_modules/
+
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+**/application-local.properties
+**/application-local.yml
+**/application-local.yaml
+
+# Local databases and logs
+*.db
+*.sqlite
+*.sqlite3
+*.log
