@@ -22,3 +22,5 @@
 *.sqlite
 *.sqlite3
 *.log
+backend/data/
+backend/.m2repo/

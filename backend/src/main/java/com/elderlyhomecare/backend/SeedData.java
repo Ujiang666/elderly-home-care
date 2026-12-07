@@ -1,0 +1,52 @@
+package com.elderlyhomecare.backend;
+
+import java.util.*;
+import org.springframework.boot.CommandLineRunner;
+import org.springframework.stereotype.Component;
+
+@Component
+public class SeedData implements CommandLineRunner {
+    private final Store db;
+    public SeedData(Store db){this.db=db;}
+    @Override public void run(String... args){
+        type("AC","{\"power\":{\"type\":\"boolean\",\"writable\":true},\"targetTemperature\":{\"type\":\"number\",\"min\":16,\"max\":30,\"unit\":\"℃\",\"writable\":true},\"mode\":{\"type\":\"enum\",\"values\":[\"COOL\",\"HEAT\",\"AUTO\"],\"writable\":true}}");
+        type("LIGHT","{\"power\":{\"type\":\"boolean\",\"writable\":true},\"brightness\":{\"type\":\"number\",\"min\":0,\"max\":100,\"unit\":\"%\",\"writable\":true}}");
+        type("CURTAIN","{\"position\":{\"type\":\"number\",\"min\":0,\"max\":100,\"unit\":\"%\",\"writable\":true}}");
+        type("SENSOR","{\"temperature\":{\"type\":\"number\",\"unit\":\"℃\",\"writable\":false},\"humidity\":{\"type\":\"number\",\"unit\":\"%\",\"writable\":false}}");
+        furnitureType("BED","床","家具",180,200,null);
+        furnitureType("SOFA","沙发","家具",200,90,null);
+        furnitureType("TABLE","桌子","家具",120,80,null);
+        furnitureType("WARDROBE","衣柜","家具",160,60,null);
+        furnitureType("AC","空调","设备",90,30,"AC");
+        furnitureType("LIGHT","灯","设备",30,30,"LIGHT");
+        furnitureType("CURTAIN","窗帘","设备",140,20,"CURTAIN");
+        furnitureType("SENSOR","温湿度传感器","设备",20,20,"SENSOR");
+        if(db.roomCount()!=0)return;
+        Map<String,Object> bedroom=new HashMap<>(Map.of("name","主卧","width",800,"height",600));db.addRoom(bedroom);
+        Map<String,Object> living=new HashMap<>(Map.of("name","客厅","width",1000,"height",700));db.addRoom(living);
+        long b=((Number)bedroom.get("id")).longValue(),l=((Number)living.get("id")).longValue();
+        add(b,"AC","主卧空调","{\"power\":false,\"targetTemperature\":26,\"mode\":\"AUTO\"}");
+        add(l,"AC","客厅空调","{\"power\":false,\"targetTemperature\":26,\"mode\":\"AUTO\"}");
+        add(b,"SENSOR","主卧温湿度传感器","{}");add(l,"SENSOR","客厅温湿度传感器","{}");
+        add(b,"LIGHT","主卧顶灯","{\"power\":false,\"brightness\":50}");
+        add(l,"LIGHT","客厅顶灯","{\"power\":false,\"brightness\":50}");
+        add(b,"LIGHT","床头灯","{\"power\":false,\"brightness\":30}");
+        add(l,"LIGHT","走廊灯","{\"power\":false,\"brightness\":50}");
+        add(l,"LIGHT","餐厅灯","{\"power\":false,\"brightness\":50}");
+        add(b,"CURTAIN","主卧窗帘","{\"position\":0}");
+        add(l,"CURTAIN","客厅窗帘","{\"position\":0}");
+        add(l,"CURTAIN","阳台窗帘","{\"position\":0}");
+        add(l,"LIGHT","厨房灯","{\"power\":false,\"brightness\":50}");
+    }
+    private void add(long room,String type,String name,String state){
+        Map<String,Object> row=new HashMap<>();row.put("roomId",room);row.put("type",type);row.put("name",name);row.put("online",true);row.put("stateJson",state);db.addDevice(row);
+    }
+    private void type(String code,String capabilities){
+        if(db.deviceType(code)==null)db.addDeviceType(Map.of("code",code,"capabilitiesJson",capabilities));
+    }
+    private void furnitureType(String code,String name,String category,int width,int height,String deviceType){
+        if(db.furnitureType(code)!=null)return;
+        Map<String,Object> row=new HashMap<>(Map.of("code",code,"name",name,"category",category,"defaultWidth",width,"defaultHeight",height));
+        row.put("deviceType",deviceType);db.addFurnitureType(row);
+    }
+}

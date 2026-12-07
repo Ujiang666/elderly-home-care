@@ -1,0 +1,242 @@
+package com.elderlyhomecare.backend;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.*;
+import org.springframework.http.HttpStatus;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.json.JsonMapper;
+
+@Service
+public class CareService {
+    private final Store db;
+    @Value("${app.commands.timeout-seconds:10}") private int timeoutSeconds;
+    @Value("${app.commands.max-attempts:2}") private int maxAttempts;
+    private final JsonMapper json = JsonMapper.builder().build();
+    public CareService(Store db) { this.db=db; }
+    public Object field(Map<String,Object> row,String key) {
+        for(var entry:row.entrySet()) if(entry.getKey().equalsIgnoreCase(key)) return entry.getValue();
+        return null;
+    }
+    public Map<String,Object> output(Map<String,Object> row) {
+        Map<String,Object> result=new LinkedHashMap<>();
+        for(var entry:row.entrySet()) {
+            String key=entry.getKey();
+            if(key.contains("_")||key.equals(key.toUpperCase(Locale.ROOT))) {
+                String[] parts=key.toLowerCase(Locale.ROOT).split("_");
+                StringBuilder converted=new StringBuilder(parts[0]);
+                for(int i=1;i<parts.length;i++) if(!parts[i].isEmpty()) converted.append(Character.toUpperCase(parts[i].charAt(0))).append(parts[i].substring(1));
+                key=converted.toString();
+            }
+            Object value=entry.getValue();
+            if(value instanceof java.sql.Clob clob) {
+                try { value=clob.getSubString(1,(int)clob.length()); }
+                catch(java.sql.SQLException e) { throw new IllegalStateException("读取平面图失败",e); }
+            }
+            result.put(key,value);
+        }
+        return result;
+    }
+    public List<Map<String,Object>> outputList(List<Map<String,Object>> rows){return rows.stream().map(this::output).toList();}
+
+    public Map<String,Object> required(Map<String,Object> row, String what) {
+        if (row==null) throw new ApiException(HttpStatus.NOT_FOUND,what+"不存在");
+        return row;
+    }
+    public long number(Object v,String field) {
+        try { return Long.parseLong(String.valueOf(v)); }
+        catch (Exception e) { throw new IllegalArgumentException(field+"必须是整数"); }
+    }
+    public String name(Object v,String field) {
+        String s=v==null?"":String.valueOf(v).trim();
+        if(s.isEmpty()||s.length()>100) throw new IllegalArgumentException(field+"长度必须为1到100");
+        return s;
+    }
+    public String encode(Object v) { return json.writeValueAsString(v); }
+    @SuppressWarnings("unchecked")
+    public Map<String,Object> decode(String s) { return json.readValue(s,Map.class); }
+
+    public Map<String,Object> addRoom(Map<String,Object> body) {
+        int w=(int)number(body.get("width"),"width"), h=(int)number(body.get("height"),"height");
+        if(w<100||h<100||w>10000||h>10000) throw new IllegalArgumentException("画布宽高须在100到10000之间");
+        Map<String,Object> row=new HashMap<>(Map.of("name",name(body.get("name"),"name"),"width",w,"height",h));
+        db.addRoom(row); return required(db.room(number(row.get("id"),"id")),"房间");
+    }
+    public String saveLayout(long roomId,String payload) {
+        required(db.room(roomId),"房间");
+        Map<String,Object> value=decode(payload);
+        if(!(value.get("walls") instanceof List) || !(value.get("doors") instanceof List) || !(value.get("windows") instanceof List))
+            throw new IllegalArgumentException("布局须包含 walls、doors、windows 数组");
+        db.saveLayout(roomId,encode(value)); return db.layout(roomId);
+    }
+    public Map<String,Object> addItem(Map<String,Object> body) {
+        long roomId=number(body.get("roomId"),"roomId");
+        Map<String,Object> room=required(db.room(roomId),"房间");
+        String type=name(body.get("type"),"type").toUpperCase(Locale.ROOT);
+        Map<String,Object> furnitureType=required(db.furnitureType(type),"家具类型");
+        int x=(int)number(body.get("x"),"x"),y=(int)number(body.get("y"),"y");
+        int w=(int)number(body.getOrDefault("width",field(furnitureType,"DEFAULT_WIDTH")),"width"),h=(int)number(body.getOrDefault("height",field(furnitureType,"DEFAULT_HEIGHT")),"height");
+        if(x<0||y<0||w<=0||h<=0||x+w>number(field(room,"WIDTH"),"width")||y+h>number(field(room,"HEIGHT"),"height"))
+            throw new IllegalArgumentException("家具坐标或尺寸超出房间画布");
+        Map<String,Object> row=new HashMap<>();
+        row.put("roomId",roomId); row.put("type",type); row.put("name",name(body.get("name"),"name"));
+        row.put("x",x);row.put("y",y);row.put("width",w);row.put("height",h);
+        row.put("rotation",body.containsKey("rotation")?number(body.get("rotation"),"rotation"):0);
+        Object deviceId=body.get("deviceId");
+        if(deviceId!=null) {
+            Map<String,Object> device=required(db.device(number(deviceId,"deviceId")),"设备");
+            if(number(field(device,"ROOM_ID"),"roomId")!=roomId) throw new IllegalArgumentException("设备与家具必须属于同一房间");
+            if(!Objects.equals(field(furnitureType,"DEVICE_TYPE"),field(device,"TYPE"))) throw new IllegalArgumentException("家具类型与设备类型不匹配");
+            if(db.deviceLinks(number(deviceId,"deviceId"))>0) throw new ApiException(HttpStatus.CONFLICT,"设备已经关联另一件家具");
+            row.put("deviceId",number(deviceId,"deviceId"));
+        }
+        db.addItem(row); return required(db.item(number(row.get("id"),"id")),"家具");
+    }
+    public Map<String,Object> addFurnitureType(Map<String,Object> body) {
+        String code=name(body.get("code"),"code").toUpperCase(Locale.ROOT);
+        if(!code.matches("[A-Z0-9_]{2,40}"))throw new IllegalArgumentException("家具类型代码格式不正确");
+        if(db.furnitureType(code)!=null)throw new ApiException(HttpStatus.CONFLICT,"家具类型已存在");
+        long width=number(body.get("defaultWidth"),"defaultWidth"),height=number(body.get("defaultHeight"),"defaultHeight");
+        if(width<=0||height<=0||width>10000||height>10000)throw new IllegalArgumentException("默认尺寸必须大于0且不超过10000");
+        Object deviceType=body.get("deviceType");
+        if(deviceType!=null)required(db.deviceType(String.valueOf(deviceType)),"设备类型");
+        Map<String,Object> row=new HashMap<>();row.put("code",code);row.put("name",name(body.get("name"),"name"));row.put("category",name(body.get("category"),"category"));
+        row.put("defaultWidth",width);row.put("defaultHeight",height);row.put("deviceType",deviceType);
+        db.addFurnitureType(row);return output(required(db.furnitureType(code),"家具类型"));
+    }
+    public Map<String,Object> updateItem(long id,Map<String,Object> body) {
+        Map<String,Object> old=required(db.item(id),"家具");
+        Map<String,Object> room=required(db.room(number(field(old,"ROOM_ID"),"roomId")),"房间");
+        int x=(int)number(body.getOrDefault("x",field(old,"X")),"x"),y=(int)number(body.getOrDefault("y",field(old,"Y")),"y");
+        int w=(int)number(body.getOrDefault("width",field(old,"WIDTH")),"width"),h=(int)number(body.getOrDefault("height",field(old,"HEIGHT")),"height");
+        if(x<0||y<0||w<=0||h<=0||x+w>number(field(room,"WIDTH"),"width")||y+h>number(field(room,"HEIGHT"),"height"))
+            throw new IllegalArgumentException("家具坐标或尺寸超出房间画布");
+        Map<String,Object> row=new HashMap<>(); row.put("id",id); row.put("name",name(body.getOrDefault("name",field(old,"NAME")),"name"));
+        row.put("x",x);row.put("y",y);row.put("width",w);row.put("height",h);
+        row.put("rotation",number(body.getOrDefault("rotation",field(old,"ROTATION")),"rotation"));
+        db.updateItem(row);return required(db.item(id),"家具");
+    }
+    @Transactional
+    public List<Map<String,Object>> importItems(long roomId,List<Map<String,Object>> rows) {
+        required(db.room(roomId),"房间");
+        if(rows.size()>500) throw new IllegalArgumentException("一次最多导入500条");
+        List<Map<String,Object>> added=new ArrayList<>();
+        for(int i=0;i<rows.size();i++) {
+            try {
+                Map<String,Object> row=new HashMap<>(rows.get(i));
+                if(row.containsKey("id")) throw new IllegalArgumentException("不允许指定已有物品 ID");
+                row.put("roomId",roomId);added.add(addItem(row));
+            } catch(RuntimeException e) { throw new IllegalArgumentException("第"+(i+1)+"条物品："+e.getMessage(),e); }
+        }
+        return added;
+    }
+    public Map<String,Object> capability(String type,String key) {
+        Map<String,Object> row=required(db.deviceType(type),"设备类型");
+        Object value=decode(String.valueOf(field(row,"CAPABILITIES_JSON"))).get(key);
+        if(!(value instanceof Map<?,?>)) throw new IllegalArgumentException("设备类型不支持能力 "+key);
+        @SuppressWarnings("unchecked") Map<String,Object> found=(Map<String,Object>)value;
+        if(found==null) throw new IllegalArgumentException("设备类型不支持能力 "+key);
+        return found;
+    }
+    public Map<String,Object> addDeviceType(Map<String,Object> body) {
+        String code=name(body.get("code"),"code").toUpperCase(Locale.ROOT);
+        if(!code.matches("[A-Z0-9_]{2,30}"))throw new IllegalArgumentException("类型代码只允许大写字母、数字和下划线");
+        if(db.deviceType(code)!=null)throw new ApiException(HttpStatus.CONFLICT,"设备类型已存在");
+        if(!(body.get("capabilities") instanceof Map<?,?> caps)||caps.isEmpty())throw new IllegalArgumentException("capabilities 必须是非空对象");
+        db.addDeviceType(Map.of("code",code,"capabilitiesJson",encode(caps)));
+        return output(required(db.deviceType(code),"设备类型"));
+    }
+    public Map<String,Object> addDevice(Map<String,Object> body) {
+        long roomId=number(body.get("roomId"),"roomId");required(db.room(roomId),"房间");
+        String type=name(body.get("type"),"type").toUpperCase(Locale.ROOT);required(db.deviceType(type),"设备类型");
+        if(!(body.get("state") instanceof Map<?,?> state))throw new IllegalArgumentException("state 必须是对象");
+        Map<String,Object> row=new HashMap<>();row.put("roomId",roomId);row.put("type",type);row.put("name",name(body.get("name"),"name"));row.put("online",true);row.put("stateJson",encode(state));
+        db.addDevice(row);return output(required(db.device(number(row.get("id"),"id")),"设备"));
+    }
+    public Map<String,Object> validateCommand(Map<String,Object> device,String key,Object value) {
+        Map<String,Object> cap=capability(String.valueOf(field(device,"TYPE")),key);
+        if(Boolean.FALSE.equals(cap.get("writable"))) throw new IllegalArgumentException("传感器能力只读");
+        switch(String.valueOf(cap.get("type"))) {
+            case "boolean" -> { if(!(value instanceof Boolean)) throw new IllegalArgumentException(key+"必须是布尔值"); }
+            case "enum" -> { if(!((List<?>)cap.get("values")).contains(value)) throw new IllegalArgumentException(key+"的取值无效"); }
+            case "number" -> {
+                if(!(value instanceof Number n)||n.doubleValue()<((Number)cap.get("min")).doubleValue()||n.doubleValue()>((Number)cap.get("max")).doubleValue())
+                    throw new IllegalArgumentException(key+"超出允许范围");
+            }
+        }
+        return cap;
+    }
+    @Transactional
+    public Map<String,Object> submit(long deviceId,Map<String,Object> body) {
+        Map<String,Object> device=required(db.device(deviceId),"设备");
+        if(!Boolean.TRUE.equals(field(device,"ONLINE"))) throw new ApiException(HttpStatus.CONFLICT,"设备离线");
+        String key=name(body.get("capability"),"capability");Object value=body.get("value");
+        validateCommand(device,key,value);
+        String id=UUID.randomUUID().toString();
+        db.addCommand(Map.of("requestId",id,"deviceId",deviceId,"capability",key,"value",String.valueOf(value)));
+        db.addAttempt(id);
+        return required(db.command(id),"命令");
+    }
+    @Transactional
+    public Map<String,Object> claim(String requestId) {
+        required(db.command(requestId),"命令");
+        if(db.claim(requestId)!=1) throw new ApiException(HttpStatus.CONFLICT,"命令已经被领取或结束");
+        db.incrementAttempt(requestId);
+        Map<String,Object> claimed=new HashMap<>(required(db.command(requestId),"命令"));
+        claimed.put("attempt",db.attemptCount(requestId));
+        return claimed;
+    }
+    @Transactional
+    public Map<String,Object> report(String requestId,Map<String,Object> body) {
+        Map<String,Object> command=required(db.command(requestId),"命令");
+        if(!"DISPATCHED".equals(field(command,"STATUS"))) throw new ApiException(HttpStatus.CONFLICT,"命令未领取或已经结束，不能回报");
+        if(number(body.get("attempt"),"attempt")!=db.attemptCount(requestId)) throw new ApiException(HttpStatus.CONFLICT,"过期的执行回报");
+        String status=String.valueOf(body.get("status"));
+        if(!List.of("SUCCESS","FAILED").contains(status)) throw new IllegalArgumentException("status 须为 SUCCESS 或 FAILED");
+        Map<String,Object> device=required(db.device(number(field(command,"DEVICE_ID"),"deviceId")),"设备");
+        Object actual=body.get("actualValue");
+        if("SUCCESS".equals(status)) validateCommand(device,String.valueOf(field(command,"CAPABILITY")),actual);
+        Map<String,Object> update=new HashMap<>();update.put("requestId",requestId);update.put("status",status);
+        update.put("actualValue",actual==null?null:String.valueOf(actual));update.put("errorMessage",body.get("errorMessage"));
+        if(db.finishCommand(update)!=1) throw new ApiException(HttpStatus.CONFLICT,"重复回报");
+        if("SUCCESS".equals(status) && db.newerSuccess(number(field(device,"ID"),"id"),requestId)==0) {
+            Map<String,Object> state=decode(String.valueOf(field(device,"STATE_JSON")));
+            state.put(String.valueOf(field(command,"CAPABILITY")),actual);
+            db.setState(number(field(device,"ID"),"id"),encode(state));
+        }
+        return required(db.command(requestId),"命令");
+    }
+    @Transactional
+    public void expireCommands() {
+        Instant now=Instant.now();
+        for(Map<String,Object> command:db.dispatchedCommands()) {
+            Object updated=field(command,"UPDATED_AT");
+            Instant at=updated instanceof java.sql.Timestamp t?t.toInstant():((java.time.LocalDateTime)updated).atZone(java.time.ZoneId.systemDefault()).toInstant();
+            if(now.isBefore(at.plusSeconds(timeoutSeconds)))continue;
+            String id=String.valueOf(field(command,"REQUEST_ID"));
+            if(db.attemptCount(id)<maxAttempts)db.retry(id);
+            else db.timeout(id);
+        }
+    }
+    public Map<String,Object> sample(long sensorId,Map<String,Object> body) {
+        Map<String,Object> device=required(db.device(sensorId),"传感器");
+        if(!"SENSOR".equals(field(device,"TYPE"))) throw new IllegalArgumentException("仅传感器可上报环境采样");
+        double t=decimal(body.get("temperature"),"temperature"),h=decimal(body.get("humidity"),"humidity");
+        if(t< -40||t>80||h<0||h>100) throw new IllegalArgumentException("温湿度超出模拟范围");
+        long roomId=number(field(device,"ROOM_ID"),"roomId");
+        db.addSample(Map.of("sensorId",sensorId,"roomId",roomId,"temperature",t,"humidity",h));
+        return db.latestSample(roomId);
+    }
+    private double decimal(Object value,String field) {
+        try { return new BigDecimal(String.valueOf(value)).doubleValue(); }
+        catch(Exception e) { throw new IllegalArgumentException(field+"必须是数字"); }
+    }
+    public Map<String,Object> temperatureAdvice(long roomId) {
+        required(db.room(roomId),"房间");
+        Map<String,Object> sample=db.latestSample(roomId);
+        if(sample==null) return Map.of("roomId",roomId,"action","NO_DATA","explanation","该房间暂无温湿度采样");
+        return Map.of("roomId",roomId,"action","MANUAL_ONLY","temperature",field(sample,"TEMPERATURE"),"humidity",field(sample,"HUMIDITY"),"explanation","当前阶段只显示分房间采样；自动温控策略尚未启用");
+    }
+}

@@ -1,0 +1,56 @@
+package com.elderlyhomecare.backend;
+
+import java.util.List;
+import java.util.Map;
+import org.apache.ibatis.annotations.*;
+
+@Mapper
+public interface Store {
+    @Select("SELECT * FROM rooms ORDER BY id") List<Map<String,Object>> rooms();
+    @Select("SELECT * FROM device_types ORDER BY code") List<Map<String,Object>> deviceTypes();
+    @Select("SELECT * FROM furniture_types ORDER BY category,code") List<Map<String,Object>> furnitureTypes();
+    @Select("SELECT * FROM furniture_types WHERE code=#{code}") Map<String,Object> furnitureType(String code);
+    @Insert("INSERT INTO furniture_types(code,name,category,default_width,default_height,device_type) VALUES(#{code},#{name},#{category},#{defaultWidth},#{defaultHeight},#{deviceType})") void addFurnitureType(Map<String,Object> row);
+    @Select("SELECT * FROM device_types WHERE code=#{code}") Map<String,Object> deviceType(String code);
+    @Insert("INSERT INTO device_types(code,capabilities_json) VALUES(#{code},#{capabilitiesJson})") void addDeviceType(Map<String,Object> row);
+    @Select("SELECT * FROM rooms WHERE id=#{id}") Map<String,Object> room(long id);
+    @Insert("INSERT INTO rooms(name,width,height,layout_json) VALUES(#{name},#{width},#{height},'{}')")
+    @Options(useGeneratedKeys=true,keyProperty="id") void addRoom(Map<String,Object> row);
+    @Update("UPDATE rooms SET layout_json=#{json} WHERE id=#{id}") int saveLayout(@Param("id") long id,@Param("json") String json);
+    @Select("SELECT layout_json FROM rooms WHERE id=#{id}") String layout(long id);
+    @Select("SELECT * FROM furniture WHERE room_id=#{roomId} ORDER BY id") List<Map<String,Object>> furniture(long roomId);
+    @Select("SELECT * FROM furniture WHERE id=#{id}") Map<String,Object> item(long id);
+    @Select("SELECT COUNT(*) FROM furniture WHERE device_id=#{deviceId}") int deviceLinks(long deviceId);
+    @Insert("INSERT INTO furniture(room_id,type,name,x,y,width,height,rotation,device_id) VALUES(#{roomId},#{type},#{name},#{x},#{y},#{width},#{height},#{rotation},#{deviceId})")
+    @Options(useGeneratedKeys=true,keyProperty="id") void addItem(Map<String,Object> row);
+    @Update("UPDATE furniture SET name=#{name},x=#{x},y=#{y},width=#{width},height=#{height},rotation=#{rotation} WHERE id=#{id}") int updateItem(Map<String,Object> row);
+    @Delete("DELETE FROM furniture WHERE id=#{id}") int deleteItem(long id);
+    @Select("SELECT * FROM devices ORDER BY id") List<Map<String,Object>> devices();
+    @Select("SELECT * FROM devices WHERE id=#{id}") Map<String,Object> device(long id);
+    @Select("SELECT * FROM devices WHERE room_id=#{roomId} ORDER BY id") List<Map<String,Object>> roomDevices(long roomId);
+    @Insert("INSERT INTO devices(room_id,type,name,online,state_json) VALUES(#{roomId},#{type},#{name},#{online},#{stateJson})")
+    @Options(useGeneratedKeys=true,keyProperty="id") void addDevice(Map<String,Object> row);
+    @Update("UPDATE devices SET online=#{online} WHERE id=#{id}") int setOnline(@Param("id") long id,@Param("online") boolean online);
+    @Update("UPDATE devices SET state_json=#{state}, updated_at=CURRENT_TIMESTAMP WHERE id=#{id}") int setState(@Param("id") long id,@Param("state") String state);
+    @Insert("INSERT INTO commands(request_id,device_id,capability,requested_value,status) VALUES(#{requestId},#{deviceId},#{capability},#{value},'PENDING')") void addCommand(Map<String,Object> row);
+    @Insert("INSERT INTO command_attempts(request_id,attempt_count) VALUES(#{id},0)") void addAttempt(String id);
+    @Select("SELECT * FROM commands WHERE request_id=#{id}") Map<String,Object> command(String id);
+    @Select("SELECT * FROM commands WHERE device_id=#{deviceId} ORDER BY created_at DESC LIMIT 100") List<Map<String,Object>> commands(long deviceId);
+    @Select("SELECT * FROM commands ORDER BY created_at DESC LIMIT 200") List<Map<String,Object>> recentCommands();
+    @Insert("INSERT INTO activity_logs(actor,method,path,result_status) VALUES(#{actor},#{method},#{path},#{status})") void addActivity(Map<String,Object> row);
+    @Select("SELECT * FROM activity_logs ORDER BY created_at DESC,id DESC LIMIT 200") List<Map<String,Object>> activities();
+    @Select("SELECT * FROM commands WHERE status='PENDING' ORDER BY created_at,request_id LIMIT 100") List<Map<String,Object>> pendingCommands();
+    @Select("SELECT * FROM commands WHERE status='DISPATCHED' ORDER BY updated_at LIMIT 100") List<Map<String,Object>> dispatchedCommands();
+    @Update("UPDATE commands SET status='DISPATCHED',updated_at=CURRENT_TIMESTAMP WHERE request_id=#{id} AND status='PENDING'") int claim(String id);
+    @Update("UPDATE command_attempts SET attempt_count=attempt_count+1 WHERE request_id=#{id}") int incrementAttempt(String id);
+    @Select("SELECT attempt_count FROM command_attempts WHERE request_id=#{id}") int attemptCount(String id);
+    @Update("UPDATE commands SET status='PENDING',updated_at=CURRENT_TIMESTAMP WHERE request_id=#{id} AND status='DISPATCHED'") int retry(String id);
+    @Select("SELECT COUNT(*) FROM commands WHERE device_id=#{deviceId} AND status='SUCCESS' AND created_at > (SELECT created_at FROM commands WHERE request_id=#{requestId})")
+    int newerSuccess(@Param("deviceId") long deviceId,@Param("requestId") String requestId);
+    @Update("UPDATE commands SET status=#{status},actual_value=#{actualValue},error_message=#{errorMessage},updated_at=CURRENT_TIMESTAMP WHERE request_id=#{requestId} AND status='DISPATCHED'") int finishCommand(Map<String,Object> row);
+    @Update("UPDATE commands SET status='TIMEOUT',error_message='设备未在规定时间内回报',updated_at=CURRENT_TIMESTAMP WHERE request_id=#{id} AND status='DISPATCHED'") int timeout(String id);
+    @Insert("INSERT INTO samples(sensor_id,room_id,temperature,humidity) VALUES(#{sensorId},#{roomId},#{temperature},#{humidity})") void addSample(Map<String,Object> row);
+    @Select("SELECT * FROM samples WHERE room_id=#{roomId} ORDER BY sampled_at DESC,id DESC LIMIT 1") Map<String,Object> latestSample(long roomId);
+    @Select("SELECT * FROM samples WHERE room_id=#{roomId} ORDER BY sampled_at DESC,id DESC LIMIT 100") List<Map<String,Object>> samples(long roomId);
+    @Select("SELECT COUNT(*) FROM rooms") int roomCount();
+}

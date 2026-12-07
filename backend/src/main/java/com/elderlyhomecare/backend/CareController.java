@@ -1,0 +1,66 @@
+package com.elderlyhomecare.backend;
+
+import java.util.*;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.*;
+
+@RestController
+@RequestMapping("/api")
+@CrossOrigin(origins={"http://localhost:5173","http://127.0.0.1:5173"})
+public class CareController {
+    private final Store db; private final CareService service;
+    public CareController(Store db,CareService service) {this.db=db;this.service=service;}
+    @GetMapping("/health") public Map<String,String> health(){return Map.of("status","UP");}
+    @GetMapping("/rooms") public List<Map<String,Object>> rooms(){return service.outputList(db.rooms());}
+    @PostMapping("/rooms") public Map<String,Object> room(@RequestBody Map<String,Object> body){return service.output(service.addRoom(body));}
+    @GetMapping("/rooms/{id}") public Map<String,Object> room(@PathVariable long id){return service.output(service.required(db.room(id),"房间"));}
+    @GetMapping(value="/rooms/{id}/layout",produces=MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<String> layout(@PathVariable long id){service.required(db.room(id),"房间");return ResponseEntity.ok(Optional.ofNullable(db.layout(id)).orElse("{}"));}
+    @PutMapping(value="/rooms/{id}/layout",consumes=MediaType.APPLICATION_JSON_VALUE,produces=MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<String> layout(@PathVariable long id,@RequestBody String json){return ResponseEntity.ok(service.saveLayout(id,json));}
+    @GetMapping("/rooms/{id}/furniture") public List<Map<String,Object>> furniture(@PathVariable long id,@RequestParam(required=false) String type,@RequestParam(required=false) String keyword){
+        service.required(db.room(id),"房间");
+        return service.outputList(db.furniture(id).stream().filter(row->type==null||type.equalsIgnoreCase(String.valueOf(service.field(row,"TYPE"))))
+            .filter(row->keyword==null||String.valueOf(service.field(row,"NAME")).toLowerCase().contains(keyword.toLowerCase())).toList());
+    }
+    @PostMapping("/rooms/{id}/furniture/import") public List<Map<String,Object>> importItems(@PathVariable long id,@RequestBody List<Map<String,Object>> rows){return service.outputList(service.importItems(id,rows));}
+    @GetMapping("/furniture-types") public List<Map<String,Object>> furnitureTypes(){return service.outputList(db.furnitureTypes());}
+    @PostMapping("/furniture-types") public Map<String,Object> addFurnitureType(@RequestBody Map<String,Object> body){return service.addFurnitureType(body);}
+    @GetMapping(value="/rooms/{id}/furniture/export",produces=MediaType.APPLICATION_JSON_VALUE)
+    public List<Map<String,Object>> exportItems(@PathVariable long id){service.required(db.room(id),"房间");return service.outputList(db.furniture(id));}
+    @GetMapping(value="/rooms/{id}/furniture/export.csv",produces="text/csv;charset=UTF-8")
+    public String exportCsv(@PathVariable long id){service.required(db.room(id),"房间");return FurnitureCsv.export(service.outputList(db.furniture(id)));}
+    @PostMapping(value="/rooms/{id}/furniture/import.csv",consumes="text/csv")
+    public List<Map<String,Object>> importCsv(@PathVariable long id,@RequestBody String csv){return service.outputList(service.importItems(id,FurnitureCsv.parse(csv)));}
+    @PostMapping("/furniture") public Map<String,Object> addItem(@RequestBody Map<String,Object> body){return service.output(service.addItem(body));}
+    @PutMapping("/furniture/{id}") public Map<String,Object> updateItem(@PathVariable long id,@RequestBody Map<String,Object> body){return service.output(service.updateItem(id,body));}
+    @DeleteMapping("/furniture/{id}") public Map<String,Boolean> deleteItem(@PathVariable long id){service.required(db.item(id),"家具");db.deleteItem(id);return Map.of("deleted",true);}
+    @GetMapping("/devices") public List<Map<String,Object>> devices(@RequestParam(required=false) Long roomId){return service.outputList(roomId==null?db.devices():db.roomDevices(roomId));}
+    @GetMapping("/device-types") public List<Map<String,Object>> deviceTypes(){return service.outputList(db.deviceTypes());}
+    @PostMapping("/device-types") public Map<String,Object> addDeviceType(@RequestBody Map<String,Object> body){return service.addDeviceType(body);}
+    @PostMapping("/devices") public Map<String,Object> addDevice(@RequestBody Map<String,Object> body){return service.addDevice(body);}
+    @GetMapping("/devices/{id}") public Map<String,Object> device(@PathVariable long id){return service.output(service.required(db.device(id),"设备"));}
+    @GetMapping("/devices/{id}/capabilities") public Map<String,Object> capabilities(@PathVariable long id){
+        Map<String,Object> d=service.required(db.device(id),"设备");String type=String.valueOf(service.field(d,"TYPE"));
+        Map<String,Object> typeRow=service.required(db.deviceType(type),"设备类型");
+        return service.decode(String.valueOf(service.field(typeRow,"CAPABILITIES_JSON")));
+    }
+    @PutMapping("/devices/{id}/online") public Map<String,Object> online(@PathVariable long id,@RequestBody Map<String,Object> body){
+        service.required(db.device(id),"设备");if(!(body.get("online") instanceof Boolean b))throw new IllegalArgumentException("online 必须是布尔值");
+        db.setOnline(id,b);return service.output(service.required(db.device(id),"设备"));
+    }
+    @PostMapping("/devices/{id}/commands") public Map<String,Object> command(@PathVariable long id,@RequestBody Map<String,Object> body){return service.output(service.submit(id,body));}
+    @GetMapping("/devices/{id}/commands") public List<Map<String,Object>> commands(@PathVariable long id){service.required(db.device(id),"设备");return service.outputList(db.commands(id));}
+    @GetMapping("/logs/commands") public List<Map<String,Object>> commandLog(){return service.outputList(db.recentCommands());}
+    @GetMapping("/logs/activities") public List<Map<String,Object>> activities(){return service.outputList(db.activities());}
+    @GetMapping("/commands/{id}") public Map<String,Object> command(@PathVariable String id){return service.output(service.required(db.command(id),"命令"));}
+    @GetMapping("/commands/pending") public List<Map<String,Object>> pending(){return service.outputList(db.pendingCommands());}
+    @PostMapping("/commands/{id}/claim") public Map<String,Object> claim(@PathVariable String id){return service.output(service.claim(id));}
+    @PostMapping("/commands/{id}/report") public Map<String,Object> report(@PathVariable String id,@RequestBody Map<String,Object> body){return service.output(service.report(id,body));}
+    @PostMapping("/commands/{id}/timeout") public Map<String,Object> timeout(@PathVariable String id){service.required(db.command(id),"命令");db.timeout(id);return service.output(service.required(db.command(id),"命令"));}
+    @PostMapping("/sensors/{id}/samples") public Map<String,Object> sample(@PathVariable long id,@RequestBody Map<String,Object> body){return service.output(service.sample(id,body));}
+    @GetMapping("/rooms/{id}/samples") public List<Map<String,Object>> samples(@PathVariable long id){service.required(db.room(id),"房间");return service.outputList(db.samples(id));}
+    @GetMapping("/rooms/{id}/samples/latest") public Map<String,Object> latest(@PathVariable long id){service.required(db.room(id),"房间");return service.output(Optional.ofNullable(db.latestSample(id)).orElse(Map.of()));}
+    @GetMapping("/rooms/{id}/temperature-advice") public Map<String,Object> advice(@PathVariable long id){return service.temperatureAdvice(id);}
+}
