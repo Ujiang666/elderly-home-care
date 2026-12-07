@@ -9,9 +9,11 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api")
 @CrossOrigin(origins={"http://localhost:5173","http://127.0.0.1:5173"})
 public class CareController {
-    private final Store db; private final CareService service;
-    public CareController(Store db,CareService service) {this.db=db;this.service=service;}
+    private final Store db; private final CareService service; private final TemperatureAdviceService temperature;
+    public CareController(Store db,CareService service,TemperatureAdviceService temperature) {this.db=db;this.service=service;this.temperature=temperature;}
     @GetMapping("/health") public Map<String,String> health(){return Map.of("status","UP");}
+    @GetMapping("/family") public Map<String,Object> family(){return service.output(service.required(db.firstFamily(),"家庭"));}
+    @GetMapping("/users") public List<Map<String,Object>> users(){return service.outputList(db.users());}
     @GetMapping("/rooms") public List<Map<String,Object>> rooms(){return service.outputList(db.rooms());}
     @PostMapping("/rooms") public Map<String,Object> room(@RequestBody Map<String,Object> body){return service.output(service.addRoom(body));}
     @GetMapping("/rooms/{id}") public Map<String,Object> room(@PathVariable long id){return service.output(service.required(db.room(id),"房间"));}
@@ -19,9 +21,10 @@ public class CareController {
     public ResponseEntity<String> layout(@PathVariable long id){service.required(db.room(id),"房间");return ResponseEntity.ok(Optional.ofNullable(db.layout(id)).orElse("{}"));}
     @PutMapping(value="/rooms/{id}/layout",consumes=MediaType.APPLICATION_JSON_VALUE,produces=MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<String> layout(@PathVariable long id,@RequestBody String json){return ResponseEntity.ok(service.saveLayout(id,json));}
-    @GetMapping("/rooms/{id}/furniture") public List<Map<String,Object>> furniture(@PathVariable long id,@RequestParam(required=false) String type,@RequestParam(required=false) String keyword){
+    @GetMapping("/rooms/{id}/furniture") public List<Map<String,Object>> furniture(@PathVariable long id,@RequestParam(required=false) String type,@RequestParam(required=false) String category,@RequestParam(required=false) String keyword){
         service.required(db.room(id),"房间");
         return service.outputList(db.furniture(id).stream().filter(row->type==null||type.equalsIgnoreCase(String.valueOf(service.field(row,"TYPE"))))
+            .filter(row->category==null||category.equalsIgnoreCase(String.valueOf(service.field(service.required(db.furnitureType(String.valueOf(service.field(row,"TYPE"))),"家具类型"),"CATEGORY"))))
             .filter(row->keyword==null||String.valueOf(service.field(row,"NAME")).toLowerCase().contains(keyword.toLowerCase())).toList());
     }
     @PostMapping("/rooms/{id}/furniture/import") public List<Map<String,Object>> importItems(@PathVariable long id,@RequestBody List<Map<String,Object>> rows){return service.outputList(service.importItems(id,rows));}
@@ -52,6 +55,7 @@ public class CareController {
     }
     @PostMapping("/devices/{id}/commands") public Map<String,Object> command(@PathVariable long id,@RequestBody Map<String,Object> body){return service.output(service.submit(id,body));}
     @GetMapping("/devices/{id}/commands") public List<Map<String,Object>> commands(@PathVariable long id){service.required(db.device(id),"设备");return service.outputList(db.commands(id));}
+    @GetMapping("/devices/{id}/state-history") public List<Map<String,Object>> stateHistory(@PathVariable long id){service.required(db.device(id),"设备");return service.outputList(db.stateHistory(id));}
     @GetMapping("/logs/commands") public List<Map<String,Object>> commandLog(){return service.outputList(db.recentCommands());}
     @GetMapping("/logs/activities") public List<Map<String,Object>> activities(){return service.outputList(db.activities());}
     @GetMapping("/commands/{id}") public Map<String,Object> command(@PathVariable String id){return service.output(service.required(db.command(id),"命令"));}
@@ -67,5 +71,5 @@ public class CareController {
     @GetMapping("/rooms/{id}/comfort") public Map<String,Object> comfort(@PathVariable long id){return service.output(service.required(db.comfort(id),"舒适区间"));}
     @PutMapping("/rooms/{id}/comfort") public Map<String,Object> setComfort(@PathVariable long id,@RequestBody Map<String,Object> body){return service.setComfort(id,body);}
     @PutMapping("/rooms/{id}/manual-override") public Map<String,Object> manual(@PathVariable long id,@RequestBody Map<String,Object> body){return service.setManualOverride(id,body);}
-    @GetMapping("/rooms/{id}/temperature-advice") public Map<String,Object> advice(@PathVariable long id){return service.temperatureAdvice(id);}
+    @GetMapping("/rooms/{id}/temperature-advice") public Map<String,Object> advice(@PathVariable long id){return temperature.advise(id);}
 }

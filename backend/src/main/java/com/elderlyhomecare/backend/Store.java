@@ -7,6 +7,13 @@ import org.apache.ibatis.annotations.*;
 @Mapper
 public interface Store {
     @Select("SELECT * FROM rooms ORDER BY id") List<Map<String,Object>> rooms();
+    @Select("SELECT * FROM users WHERE username=#{username}") Map<String,Object> user(String username);
+    @Select("SELECT id, family_id, username, display_name, role FROM users ORDER BY id") List<Map<String,Object>> users();
+    @Insert("INSERT INTO families(name) VALUES(#{name})") @Options(useGeneratedKeys=true,keyProperty="id") void addFamily(Map<String,Object> row);
+    @Select("SELECT id, name FROM families ORDER BY id LIMIT 1") Map<String,Object> firstFamily();
+    @Insert("INSERT INTO family_rooms(family_id,room_id) VALUES(#{familyId},#{roomId})") void addFamilyRoom(@Param("familyId") long familyId,@Param("roomId") long roomId);
+    @Select("SELECT COUNT(*) FROM family_rooms WHERE room_id=#{roomId}") int roomFamilyLinks(long roomId);
+    @Insert("INSERT INTO users(family_id,username,display_name,role,password_hash) VALUES(#{familyId},#{username},#{displayName},#{role},#{passwordHash})") void addUser(Map<String,Object> row);
     @Select("SELECT * FROM device_types ORDER BY code") List<Map<String,Object>> deviceTypes();
     @Select("SELECT * FROM furniture_types ORDER BY category,code") List<Map<String,Object>> furnitureTypes();
     @Select("SELECT * FROM furniture_types WHERE code=#{code}") Map<String,Object> furnitureType(String code);
@@ -33,6 +40,7 @@ public interface Store {
     @Update("UPDATE devices SET online=#{online} WHERE id=#{id}") int setOnline(@Param("id") long id,@Param("online") boolean online);
     @Update("UPDATE devices SET state_json=#{state}, updated_at=CURRENT_TIMESTAMP WHERE id=#{id}") int setState(@Param("id") long id,@Param("state") String state);
     @Insert("INSERT INTO commands(request_id,device_id,capability,requested_value,status) VALUES(#{requestId},#{deviceId},#{capability},#{value},'PENDING')") void addCommand(Map<String,Object> row);
+    @Insert("INSERT INTO command_order(request_id) VALUES(#{id})") void addCommandOrder(String id);
     @Insert("INSERT INTO command_attempts(request_id,attempt_count) VALUES(#{id},0)") void addAttempt(String id);
     @Select("SELECT * FROM commands WHERE request_id=#{id}") Map<String,Object> command(String id);
     @Select("SELECT * FROM commands WHERE device_id=#{deviceId} ORDER BY created_at DESC LIMIT 100") List<Map<String,Object>> commands(long deviceId);
@@ -40,13 +48,16 @@ public interface Store {
     @Insert("INSERT INTO activity_logs(actor,method,path,result_status) VALUES(#{actor},#{method},#{path},#{status})") void addActivity(Map<String,Object> row);
     @Select("SELECT * FROM activity_logs ORDER BY created_at DESC,id DESC LIMIT 200") List<Map<String,Object>> activities();
     @Select("SELECT * FROM commands WHERE status='PENDING' ORDER BY created_at,request_id LIMIT 100") List<Map<String,Object>> pendingCommands();
+    @Select("SELECT c.request_id FROM commands c LEFT JOIN command_order o ON o.request_id=c.request_id WHERE o.request_id IS NULL ORDER BY c.created_at,c.request_id") List<String> commandsWithoutOrder();
     @Select("SELECT * FROM commands WHERE status='DISPATCHED' ORDER BY updated_at LIMIT 100") List<Map<String,Object>> dispatchedCommands();
     @Update("UPDATE commands SET status='DISPATCHED',updated_at=CURRENT_TIMESTAMP WHERE request_id=#{id} AND status='PENDING'") int claim(String id);
     @Update("UPDATE command_attempts SET attempt_count=attempt_count+1 WHERE request_id=#{id}") int incrementAttempt(String id);
     @Select("SELECT attempt_count FROM command_attempts WHERE request_id=#{id}") int attemptCount(String id);
     @Update("UPDATE commands SET status='PENDING',updated_at=CURRENT_TIMESTAMP WHERE request_id=#{id} AND status='DISPATCHED'") int retry(String id);
-    @Select("SELECT COUNT(*) FROM commands WHERE device_id=#{deviceId} AND status='SUCCESS' AND created_at > (SELECT created_at FROM commands WHERE request_id=#{requestId})")
+    @Select("SELECT COUNT(*) FROM commands newer JOIN command_order newer_order ON newer.request_id=newer_order.request_id JOIN command_order current_order ON current_order.request_id=#{requestId} WHERE newer.device_id=#{deviceId} AND newer.capability=(SELECT capability FROM commands WHERE request_id=#{requestId}) AND newer.status='SUCCESS' AND newer_order.id>current_order.id")
     int newerSuccess(@Param("deviceId") long deviceId,@Param("requestId") String requestId);
+    @Insert("INSERT INTO device_state_history(device_id,request_id,capability,actual_value,state_json) VALUES(#{deviceId},#{requestId},#{capability},#{actualValue},#{stateJson})") void addStateHistory(Map<String,Object> row);
+    @Select("SELECT * FROM device_state_history WHERE device_id=#{deviceId} ORDER BY id DESC LIMIT 100") List<Map<String,Object>> stateHistory(long deviceId);
     @Update("UPDATE commands SET status=#{status},actual_value=#{actualValue},error_message=#{errorMessage},updated_at=CURRENT_TIMESTAMP WHERE request_id=#{requestId} AND status='DISPATCHED'") int finishCommand(Map<String,Object> row);
     @Update("UPDATE commands SET status='TIMEOUT',error_message='设备未在规定时间内回报',updated_at=CURRENT_TIMESTAMP WHERE request_id=#{id} AND status='DISPATCHED'") int timeout(String id);
     @Insert("INSERT INTO samples(sensor_id,room_id,temperature,humidity) VALUES(#{sensorId},#{roomId},#{temperature},#{humidity})") void addSample(Map<String,Object> row);

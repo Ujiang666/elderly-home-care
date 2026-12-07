@@ -2,13 +2,28 @@ package com.elderlyhomecare.backend;
 
 import java.util.*;
 import org.springframework.boot.CommandLineRunner;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
 
 @Component
 public class SeedData implements CommandLineRunner {
     private final Store db;
-    public SeedData(Store db){this.db=db;}
+    private final PasswordEncoder passwordEncoder;
+    private final String elderPassword,childPassword,simulatorPassword;
+    public SeedData(Store db,PasswordEncoder passwordEncoder,
+        @Value("${app.auth.elder-password}") String elderPassword,
+        @Value("${app.auth.child-password}") String childPassword,
+        @Value("${app.auth.simulator-password}") String simulatorPassword){
+        this.db=db;this.passwordEncoder=passwordEncoder;
+        this.elderPassword=elderPassword;this.childPassword=childPassword;this.simulatorPassword=simulatorPassword;
+    }
     @Override public void run(String... args){
+        for(String requestId:db.commandsWithoutOrder())db.addCommandOrder(requestId);
+        long familyId=family();
+        user("elder","老人","ELDER",familyId,elderPassword);
+        user("child","子女","CHILD",familyId,childPassword);
+        user("simulator","设备模拟器","SIMULATOR",null,simulatorPassword);
         type("AC","{\"power\":{\"type\":\"boolean\",\"writable\":true},\"targetTemperature\":{\"type\":\"number\",\"min\":16,\"max\":30,\"unit\":\"℃\",\"writable\":true},\"mode\":{\"type\":\"enum\",\"values\":[\"COOL\",\"HEAT\",\"AUTO\"],\"writable\":true}}");
         type("LIGHT","{\"power\":{\"type\":\"boolean\",\"writable\":true},\"brightness\":{\"type\":\"number\",\"min\":0,\"max\":100,\"unit\":\"%\",\"writable\":true}}");
         type("CURTAIN","{\"position\":{\"type\":\"number\",\"min\":0,\"max\":100,\"unit\":\"%\",\"writable\":true}}");
@@ -24,12 +39,14 @@ public class SeedData implements CommandLineRunner {
         if(db.environment()==null)db.addEnvironment(Map.of("outdoorTemperature",20,"season","SPRING","lightLevel",50));
         for(Map<String,Object> room:db.rooms()){
             long roomId=((Number)room.getOrDefault("ID",room.get("id"))).longValue();
+            if(db.roomFamilyLinks(roomId)==0)db.addFamilyRoom(familyId,roomId);
             comfort(roomId);
         }
         if(db.roomCount()!=0)return;
         Map<String,Object> bedroom=new HashMap<>(Map.of("name","主卧","width",800,"height",600));db.addRoom(bedroom);
         Map<String,Object> living=new HashMap<>(Map.of("name","客厅","width",1000,"height",700));db.addRoom(living);
         long b=((Number)bedroom.get("id")).longValue(),l=((Number)living.get("id")).longValue();
+        db.addFamilyRoom(familyId,b);db.addFamilyRoom(familyId,l);
         comfort(b);comfort(l);
         add(b,"AC","主卧空调","{\"power\":false,\"targetTemperature\":26,\"mode\":\"AUTO\"}");
         add(l,"AC","客厅空调","{\"power\":false,\"targetTemperature\":26,\"mode\":\"AUTO\"}");
@@ -57,5 +74,16 @@ public class SeedData implements CommandLineRunner {
     }
     private void comfort(long roomId){
         if(db.comfort(roomId)==null)db.addComfort(Map.of("roomId",roomId,"minTemperature",22,"maxTemperature",26,"manualOverride",false));
+    }
+    private long family(){
+        Map<String,Object> family=db.firstFamily();
+        if(family==null){family=new HashMap<>(Map.of("name","独居老人之家"));db.addFamily(family);}
+        return ((Number)family.getOrDefault("ID",family.get("id"))).longValue();
+    }
+    private void user(String username,String displayName,String role,Long familyId,String password){
+        if(db.user(username)!=null)return;
+        Map<String,Object> row=new HashMap<>();row.put("familyId",familyId);row.put("username",username);
+        row.put("displayName",displayName);row.put("role",role);row.put("passwordHash",passwordEncoder.encode(password));
+        db.addUser(row);
     }
 }
