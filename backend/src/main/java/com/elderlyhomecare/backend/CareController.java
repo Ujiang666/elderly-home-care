@@ -62,5 +62,10 @@ public class CareController {
     @PostMapping("/sensors/{id}/samples") public Map<String,Object> sample(@PathVariable long id,@RequestBody Map<String,Object> body){return service.output(service.sample(id,body));}
     @GetMapping("/rooms/{id}/samples") public List<Map<String,Object>> samples(@PathVariable long id){service.required(db.room(id),"房间");return service.outputList(db.samples(id));}
     @GetMapping("/rooms/{id}/samples/latest") public Map<String,Object> latest(@PathVariable long id){service.required(db.room(id),"房间");return service.output(Optional.ofNullable(db.latestSample(id)).orElse(Map.of()));}
+    @GetMapping("/environment") public Map<String,Object> environment(){return service.output(service.required(db.environment(),"室外环境"));}
+    @PutMapping("/environment") public Map<String,Object> setEnvironment(@RequestBody Map<String,Object> body){return service.setEnvironment(body);}
+    @GetMapping("/rooms/{id}/comfort") public Map<String,Object> comfort(@PathVariable long id){return service.output(service.required(db.comfort(id),"舒适区间"));}
+    @PutMapping("/rooms/{id}/comfort") public Map<String,Object> setComfort(@PathVariable long id,@RequestBody Map<String,Object> body){return service.setComfort(id,body);}
+    @PutMapping("/rooms/{id}/manual-override") public Map<String,Object> manual(@PathVariable long id,@RequestBody Map<String,Object> body){return service.setManualOverride(id,body);}
     @GetMapping("/rooms/{id}/temperature-advice") public Map<String,Object> advice(@PathVariable long id){return service.temperatureAdvice(id);}
 }

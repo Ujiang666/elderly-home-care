@@ -39,6 +39,10 @@ class CareServiceTest {
         service.sample(b,Map.of("temperature",28,"humidity",65));
         assertEquals(24.0,((Number)service.field(db.latestSample(ra),"TEMPERATURE")).doubleValue());
         assertEquals(28.0,((Number)service.field(db.latestSample(rb),"TEMPERATURE")).doubleValue());
+        @SuppressWarnings("unchecked") Map<String,Object> advice=(Map<String,Object>)service.temperatureAdvice(ra).get("input");
+        assertEquals(24.0,((Number)advice.get("temperature")).doubleValue());
+        assertEquals("SPRING",advice.get("season"));
+        assertEquals(false,advice.get("manualOverride"));
     }
 
 }

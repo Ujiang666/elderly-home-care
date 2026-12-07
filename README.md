@@ -51,7 +51,10 @@ MySQL 和 H2 使用不同建表脚本。项目不保存数据库密码。运行�
 | `GET /logs/activities` | 最近 200 条写入操作日志，含操作者、路径和结果状态 |
 | `POST /sensors/{id}/samples` | 温湿度传感器上报本房间采样 |
 | `GET /rooms/{id}/samples[/latest]` | 按房间查历史或最新采样 |
-| `GET /rooms/{id}/temperature-advice` | 温控模块预留入口；当前只显示采样，不自动下发命令 |
+| `GET/PUT /environment` | 室外温度、季节、光照；只允许模拟器更新 |
+| `GET/PUT /rooms/{id}/comfort` | 房间舒适温度区间；子女设置 |
+| `PUT /rooms/{id}/manual-override` | 老人或子女设置手动接管标记 |
+| `GET /rooms/{id}/temperature-advice` | 温控模块预留入口；汇总采样、室外环境、区间、空调实际状态与接管标记，不自动下发命令 |
 
 例：`POST /api/devices/1/commands` 请求体 `{"capability":"targetTemperature","value":24}`。返回的 `requestId` 用于模拟器轮询、领取。领取响应带 `attempt`，回报时传 `POST /api/commands/{requestId}/report`，请求体 `{"status":"SUCCESS","actualValue":24,"attempt":1}`。失败时传 `{"status":"FAILED","errorMessage":"设备无响应","attempt":1}`。模拟器超过 10 秒未回报时自动重试一次，第二次仍未回报则标记为超时。网页应在命令回报后重新读取设备状态，不直接把请求值当成实际值。
 

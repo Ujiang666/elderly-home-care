@@ -53,4 +53,10 @@ public interface Store {
     @Select("SELECT * FROM samples WHERE room_id=#{roomId} ORDER BY sampled_at DESC,id DESC LIMIT 1") Map<String,Object> latestSample(long roomId);
     @Select("SELECT * FROM samples WHERE room_id=#{roomId} ORDER BY sampled_at DESC,id DESC LIMIT 100") List<Map<String,Object>> samples(long roomId);
     @Select("SELECT COUNT(*) FROM rooms") int roomCount();
+    @Select("SELECT * FROM environment_snapshot WHERE id=1") Map<String,Object> environment();
+    @Insert("INSERT INTO environment_snapshot(id,outdoor_temperature,season,light_level) VALUES(1,#{outdoorTemperature},#{season},#{lightLevel})") void addEnvironment(Map<String,Object> row);
+    @Update("UPDATE environment_snapshot SET outdoor_temperature=#{outdoorTemperature},season=#{season},light_level=#{lightLevel},updated_at=CURRENT_TIMESTAMP WHERE id=1") int setEnvironment(Map<String,Object> row);
+    @Select("SELECT * FROM comfort_settings WHERE room_id=#{roomId}") Map<String,Object> comfort(long roomId);
+    @Insert("INSERT INTO comfort_settings(room_id,min_temperature,max_temperature,manual_override) VALUES(#{roomId},#{minTemperature},#{maxTemperature},#{manualOverride})") void addComfort(Map<String,Object> row);
+    @Update("UPDATE comfort_settings SET min_temperature=#{minTemperature},max_temperature=#{maxTemperature},manual_override=#{manualOverride} WHERE room_id=#{roomId}") int setComfort(Map<String,Object> row);
 }

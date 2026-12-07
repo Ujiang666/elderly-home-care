@@ -58,11 +58,14 @@ public class CareService {
     @SuppressWarnings("unchecked")
     public Map<String,Object> decode(String s) { return json.readValue(s,Map.class); }
 
+    @Transactional
     public Map<String,Object> addRoom(Map<String,Object> body) {
         int w=(int)number(body.get("width"),"width"), h=(int)number(body.get("height"),"height");
         if(w<100||h<100||w>10000||h>10000) throw new IllegalArgumentException("画布宽高须在100到10000之间");
         Map<String,Object> row=new HashMap<>(Map.of("name",name(body.get("name"),"name"),"width",w,"height",h));
-        db.addRoom(row); return required(db.room(number(row.get("id"),"id")),"房间");
+        db.addRoom(row);
+        db.addComfort(Map.of("roomId",number(row.get("id"),"id"),"minTemperature",22,"maxTemperature",26,"manualOverride",false));
+        return required(db.room(number(row.get("id"),"id")),"房间");
     }
     public String saveLayout(long roomId,String payload) {
         required(db.room(roomId),"房间");
@@ -237,6 +240,39 @@ public class CareService {
         required(db.room(roomId),"房间");
         Map<String,Object> sample=db.latestSample(roomId);
         if(sample==null) return Map.of("roomId",roomId,"action","NO_DATA","explanation","该房间暂无温湿度采样");
-        return Map.of("roomId",roomId,"action","MANUAL_ONLY","temperature",field(sample,"TEMPERATURE"),"humidity",field(sample,"HUMIDITY"),"explanation","当前阶段只显示分房间采样；自动温控策略尚未启用");
+        Map<String,Object> environment=required(db.environment(),"室外环境");
+        Map<String,Object> comfort=required(db.comfort(roomId),"舒适区间");
+        Map<String,Object> ac=db.roomDevices(roomId).stream().filter(d->"AC".equals(field(d,"TYPE"))).findFirst().orElse(null);
+        Map<String,Object> input=new LinkedHashMap<>();
+        input.put("roomId",roomId);input.put("temperature",field(sample,"TEMPERATURE"));input.put("humidity",field(sample,"HUMIDITY"));
+        input.put("outdoorTemperature",field(environment,"OUTDOOR_TEMPERATURE"));input.put("season",field(environment,"SEASON"));
+        input.put("comfortMin",field(comfort,"MIN_TEMPERATURE"));input.put("comfortMax",field(comfort,"MAX_TEMPERATURE"));
+        input.put("manualOverride",field(comfort,"MANUAL_OVERRIDE"));
+        input.put("acState",ac==null?null:decode(String.valueOf(field(ac,"STATE_JSON"))));
+        return Map.of("action","MANUAL_ONLY","input",input,"explanation","当前阶段仅汇总温控输入；自动判断与滞回尚未启用，不下发命令");
+    }
+    public Map<String,Object> setEnvironment(Map<String,Object> body){
+        double outdoor=decimal(body.get("outdoorTemperature"),"outdoorTemperature");
+        if(outdoor< -40||outdoor>60)throw new IllegalArgumentException("室外温度须在 -40 到 60℃ 之间");
+        String season=name(body.get("season"),"season").toUpperCase(Locale.ROOT);
+        if(!List.of("SPRING","SUMMER","AUTUMN","WINTER").contains(season))throw new IllegalArgumentException("季节须为 SPRING/SUMMER/AUTUMN/WINTER");
+        long light=number(body.get("lightLevel"),"lightLevel");
+        if(light<0||light>100)throw new IllegalArgumentException("光照须在 0 到 100 之间");
+        db.setEnvironment(Map.of("outdoorTemperature",outdoor,"season",season,"lightLevel",light));
+        return output(required(db.environment(),"室外环境"));
+    }
+    public Map<String,Object> setComfort(long roomId,Map<String,Object> body){
+        required(db.room(roomId),"房间");
+        double min=decimal(body.get("minTemperature"),"minTemperature"),max=decimal(body.get("maxTemperature"),"maxTemperature");
+        if(min<16||max>30||min>=max)throw new IllegalArgumentException("舒适区间须在16到30℃内，且下限小于上限");
+        boolean manual=Boolean.TRUE.equals(field(required(db.comfort(roomId),"舒适区间"),"MANUAL_OVERRIDE"));
+        db.setComfort(Map.of("roomId",roomId,"minTemperature",min,"maxTemperature",max,"manualOverride",manual));
+        return output(required(db.comfort(roomId),"舒适区间"));
+    }
+    public Map<String,Object> setManualOverride(long roomId,Map<String,Object> body){
+        if(!(body.get("manualOverride") instanceof Boolean manual))throw new IllegalArgumentException("manualOverride 必须是布尔值");
+        Map<String,Object> old=required(db.comfort(roomId),"舒适区间");
+        db.setComfort(Map.of("roomId",roomId,"minTemperature",field(old,"MIN_TEMPERATURE"),"maxTemperature",field(old,"MAX_TEMPERATURE"),"manualOverride",manual));
+        return output(required(db.comfort(roomId),"舒适区间"));
     }
 }
