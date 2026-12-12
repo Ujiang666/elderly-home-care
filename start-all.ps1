@@ -66,8 +66,9 @@ if (-not (Test-Path $envFile)) {
     Set-Content -Path $envFile -Value 'VITE_USE_MOCK=false' -Encoding ASCII
     Write-Host '已创建 frontend/.env（VITE_USE_MOCK=false，连接真实后端）'
 }
-if (-not (Test-Path (Join-Path $frontend 'node_modules'))) {
-    Write-Host '首次运行，安装前端依赖（npm install）…'
+# 路线 B 新增了 3D 依赖（three / @react-three/fiber / drei / zustand / lucide-react）：以前装过 node_modules 也要补装
+if (-not (Test-Path (Join-Path $frontend 'node_modules/three')) -or -not (Test-Path (Join-Path $frontend 'node_modules/@react-three/drei'))) {
+    Write-Host '安装 / 补装前端依赖（npm install，含 3D 库，约 300 MB，首次需几分钟）…'
     Push-Location $frontend; try { npm install } finally { Pop-Location }
 }
 Write-Host '启动前端（http://localhost:5173）'

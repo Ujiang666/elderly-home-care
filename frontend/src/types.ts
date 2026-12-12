@@ -72,12 +72,37 @@ export interface FurnitureItem {
   name?: string;
 }
 
+/** 门 / 窗（路线 B 新增：来自 Home3D 的门窗图元，保存在房间 layout_json 的 doors / windows 数组里） */
+export type OpeningKind = "door" | "window";
+
+export interface Opening {
+  id: string;
+  kind: OpeningKind;
+  /** 所在房间（按中心点判断） */
+  roomId: string;
+  /** 中心点（整屋坐标，cm） */
+  x: number;
+  y: number;
+  /** 沿墙宽度、厚度（cm） */
+  w: number;
+  h: number;
+  rotation: number;
+  /** 3D 高度（cm）：门 210，窗 120 */
+  height3d: number;
+  /** 离地高度（cm）：门 0，窗台 90 */
+  elevation: number;
+  name?: string;
+  /** 吸附的墙体 ID（Home3D 依赖引擎：墙移动时门窗跟着动） */
+  attachedTo?: string | null;
+}
+
 export interface Layout {
   unit: "cm";
   canvas: { width: number; height: number };
   rooms: Room[];
   walls: Wall[];
   furniture: FurnitureItem[];
+  openings: Opening[];
   /** 每个房间读取时的布局版本号，保存时用来检测并发修改 */
   roomVersions: Record<string, number>;
   savedAt?: string;
@@ -120,8 +145,6 @@ export interface HouseData {
   layout: Layout;
   devices: Device[];
 }
-
-export type CanvasMode = "select" | "room" | "wall" | "place";
 
 /** child = 子女（配置）；elder = 老人（查看与日常控制） */
 export type Role = "child" | "elder";

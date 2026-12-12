@@ -8,7 +8,7 @@
 
 ```
 ├── backend/              Spring Boot 后端（叶妍泽）：REST 接口、数据、命令与状态
-├── frontend/             React 19 + Vite + TypeScript 网页（吴依鸣）：家具库、平面图、物品清单、控制、温度关怀
+├── frontend/             React 19 + Vite 网页（吴依鸣）：fork 改造的 Home3D 平面图（2D + 3D）、家具库、物品清单、控制、温度关怀
 ├── simulator/            设备模拟器（吴依鸣）：命令执行、两处温湿度采样、室外环境、故障注入
 ├── sql/                  MySQL 建库脚本（表结构由后端启动时创建）
 ├── docs/                 课程文档，按 01- 顺序编号，索引见 docs/README.md
@@ -21,7 +21,9 @@
 
 ## 快速开始
 
-需要：JDK 21、Maven 3.9+、Node.js 18+（推荐 20/22 LTS）、Chrome 或 Edge。
+需要：JDK 21、Maven 3.9+、Node.js 20.19+ 或 22.12+（Vite 7 的要求）、Chrome 或 Edge（需开启硬件加速，3D 视图用 WebGL）。
+
+> 平面图于 2026-12-12 改为指导书 4.3 路线 B（fork 改造 Home3D），前端新增 three.js 等依赖，**已有 `node_modules` 的也要在 `frontend` 目录重新执行一次 `npm install`**（`start-all.ps1` 会自动检查补装）。详见 [docs/11](docs/11-路线B-Fork改造Home3D实现3D平面图.md)。
 
 ```powershell
 # Windows，在仓库根目录
@@ -54,7 +56,7 @@ cd frontend;  npm install; npm run dev           # 3. 网页 5173
 
 ## 前端（frontend/）
 
-见 [frontend/README.md](frontend/README.md)。要点：整屋平面图（自建 Canvas 2D 界面，复用 Home3D 约束 / 碰撞引擎，见 [docs/09](docs/09-平面图方案与Home3D引擎复用.md)）、0.5 m 网格（Alt 切 10 cm）、15 cm 角点吸附、碰撞避让、15° 旋转、保存前校验与版本冲突检测、物品清单筛选搜索与逐行容错导入导出、按后端能力定义自动生成的设备控件、分房间的温度关怀。
+见 [frontend/README.md](frontend/README.md)。要点：平面图编辑器为 fork 改造的 Home3D（指导书 4.3 路线 B，见 [docs/11](docs/11-路线B-Fork改造Home3D实现3D平面图.md)），2D 平面图与 3D 视图同源同步，store 持久化出口接入后端；3D 中灯按亮度发光、窗帘按开合度变形、空调按模式变色，2D / 3D 设备图层叠加实时状态；画房间、画墙、门窗吸附墙体、0.5 m 网格（Alt 切 10 cm）、15 cm 角点吸附、碰撞避让、15° 旋转、撤销重做；保存前校验与版本冲突检测；物品清单筛选搜索与逐行容错导入导出；按后端能力定义自动生成的设备控件；分房间的温度关怀。
 
 ## 设备模拟器（simulator/）
 
@@ -66,7 +68,7 @@ cd frontend;  npm install; npm run dev           # 3. 网页 5173
 
 ## 致谢
 
-平面图的墙体端点吸附与家具碰撞避让复用了 [Home3D](https://github.com/lohith9/Home_View)（commit 392bb92）的 `src/engine/constraintEngine.js` 与 `collisionEngine.js`，依据课程设计指导书 4.3 路线 C，详见 `frontend/src/engine/home3d/README.md`。
+平面图编辑器 fork 自 [Home3D](https://github.com/lohith9/Home_View)（commit 392bb92），依据课程设计指导书 4.3 路线 B 改造其 store、界面与 3D 视图，约束 / 碰撞 / 依赖三个引擎文件原样使用；来源、校验值与改动清单见 `frontend/src/home3d/README.md`。
 
 ## 分支约定
 

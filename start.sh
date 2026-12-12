@@ -44,7 +44,8 @@ echo "启动设备模拟器（控制台 http://127.0.0.1:5180，日志 .run/simu
 (cd "$ROOT/simulator" && exec node src/index.mjs --season="$SEASON" >"$ROOT/.run/simulator.log" 2>&1) & PIDS+=($!)
 
 [ -f "$ROOT/frontend/.env" ] || echo "VITE_USE_MOCK=false" >"$ROOT/frontend/.env"
-[ -d "$ROOT/frontend/node_modules" ] || (cd "$ROOT/frontend" && npm install)
+# 路线 B 新增了 3D 依赖：以前装过 node_modules 也要补装
+[ -d "$ROOT/frontend/node_modules/three" ] && [ -d "$ROOT/frontend/node_modules/@react-three/drei" ] || (cd "$ROOT/frontend" && npm install)
 echo "启动前端 http://localhost:5173（日志 .run/frontend.log）"
 (cd "$ROOT/frontend" && exec npm run dev >"$ROOT/.run/frontend.log" 2>&1) & PIDS+=($!)
 

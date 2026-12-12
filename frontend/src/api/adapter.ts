@@ -1,7 +1,7 @@
 // 前端整屋模型 ⇄ 后端按房间存储模型 的换算（纯函数，无网络）。
 // 规则写在 docs/05-接口契约.md 第 3 节，改这里时同步改文档。
 import { CAPABILITY_LABELS, ENUM_LABELS, categoryOf } from "../data/catalog";
-import type { CapabilitySpec, Device, FurnitureItem, FurnitureType, Layout, Room, RoomSample, Wall } from "../types";
+import type { CapabilitySpec, Device, FurnitureItem, FurnitureType, Layout, Opening, OpeningKind, Room, RoomSample, Wall } from "../types";
 
 export const LAYOUT_SCHEMA = "ehc-room-layout/1";
 export const WALL_THICKNESS = 12;
@@ -59,9 +59,36 @@ export interface RoomLayoutJson {
   layoutVersion?: number;
   savedAt?: string;
   walls?: { id?: string; x1: number; y1: number; x2: number; y2: number; thickness?: number }[];
-  doors?: unknown[];
-  windows?: unknown[];
+  doors?: OpeningJson[];
+  windows?: OpeningJson[];
 }
+
+/**
+ * layout_json 里的一扇门 / 窗（路线 B 新增）。
+ * - x / y / width / height：后端 LayoutValidator 校验的字段 = 旋转后外接矩形，房间内局部坐标、整数、裁剪在房间画布内；
+ * - cx / cy / w / h / rotation / depth / elevation：前端还原用（中心点、真实尺寸、角度、3D 高度、离地高度），后端原样保存。
+ */
+export interface OpeningJson {
+  id?: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  cx?: number;
+  cy?: number;
+  w?: number;
+  h?: number;
+  rotation?: number;
+  depth?: number;
+  elevation?: number;
+  name?: string;
+  attachedTo?: string | null;
+}
+
+export const OPENING_DEFAULTS: Record<OpeningKind, { height3d: number; elevation: number }> = {
+  door: { height3d: 210, elevation: 0 },
+  window: { height3d: 120, elevation: 90 },
+};
 
 /** 后端时间可能是 ISO 字符串、无时区字符串或毫秒数，统一转 ISO */
 export function toIso(v: unknown): string {
@@ -153,7 +180,7 @@ export function perimeterWalls(r: Room): Wall[] {
  * 房间没有保存过 origin 时自动横向排开；从未保存过墙体的房间自动生成四面外墙（保存时一起写回）。
  */
 export function toLayout(rooms: BackendRoom[], furnitureByRoom: Map<number, BackendFurniture[]>): Layout {
-  const result: Layout = { unit: "cm", canvas: { width: 0, height: 0 }, rooms: [], walls: [], furniture: [], roomVersions: {} };
+  const result: Layout = { unit: "cm", canvas: { width: 0, height: 0 }, rooms: [], walls: [], furniture: [], openings: [], roomVersions: {} };
   let autoX = 0;
   for (const br of rooms) {
     const lj = parseJson<RoomLayoutJson>(br.layoutJson, {});
@@ -163,9 +190,11 @@ export function toLayout(rooms: BackendRoom[], furnitureByRoom: Map<number, Back
     result.rooms.push(room);
     result.roomVersions[room.id] = lj.layoutVersion ?? 0;
     if (Array.isArray(lj.walls)) {
+      // 墙体 ID 加房间前缀：种子数据里每个房间的外墙都叫 p0～p3，不加前缀会重复（Home3D 按 ID 选中和修改图元）。
+      // 已带前缀的不再加，保存再读取 ID 不变。
       lj.walls.forEach((w, i) =>
         result.walls.push({
-          id: w.id ?? `${room.id}-w${i}`,
+          id: w.id ? (w.id.startsWith(`${room.id}-`) ? w.id : `${room.id}-${w.id}`) : `${room.id}-w${i}`,
           x1: w.x1 + room.x,
           y1: w.y1 + room.y,
           x2: w.x2 + room.x,
@@ -175,6 +204,11 @@ export function toLayout(rooms: BackendRoom[], furnitureByRoom: Map<number, Back
       );
     } else {
       result.walls.push(...perimeter(room));
+    }
+    for (const kind of ["door", "window"] as const) {
+      const list = kind === "door" ? lj.doors : lj.windows;
+      if (!Array.isArray(list)) continue;
+      list.forEach((o, i) => result.openings.push(toOpening(o, kind, room, i)));
     }
     for (const f of furnitureByRoom.get(br.id) ?? []) {
       result.furniture.push({
@@ -197,6 +231,31 @@ export function toLayout(rooms: BackendRoom[], furnitureByRoom: Map<number, Back
   result.canvas = fitCanvas(result.rooms);
   return result;
 }
+
+const num = (v: unknown, fallback: number) => (typeof v === "number" && Number.isFinite(v) ? v : fallback);
+
+/** layout_json 的一扇门 / 窗 → 前端 Opening（整屋坐标） */
+function toOpening(o: OpeningJson, kind: OpeningKind, room: Room, index: number): Opening {
+  const d = OPENING_DEFAULTS[kind];
+  const w = num(o.w, num(o.width, 90));
+  const h = num(o.h, num(o.height, 12));
+  return {
+    id: o.id ?? `${room.id}-${kind}${index}`,
+    kind,
+    roomId: room.id,
+    x: room.x + num(o.cx, num(o.x, 0) + num(o.width, w) / 2),
+    y: room.y + num(o.cy, num(o.y, 0) + num(o.height, h) / 2),
+    w,
+    h,
+    rotation: normAngle(num(o.rotation, 0)),
+    height3d: num(o.depth, d.height3d),
+    elevation: num(o.elevation, d.elevation),
+    name: o.name ?? (kind === "door" ? "门" : "窗"),
+    attachedTo: o.attachedTo ?? null,
+  };
+}
+
+export const normAngle = (deg: number) => ((Math.round(deg) % 360) + 360) % 360;
 
 /** 相邻房间共用的墙两边各存一份，显示时去重 */
 export function dedupeWalls(walls: Wall[]): Wall[] {
@@ -225,7 +284,7 @@ export function roomsOfWall(rooms: Room[], w: Wall): Room[] {
 }
 
 /** 旋转后的外接矩形 */
-export function rotatedBounds(f: FurnitureItem) {
+export function rotatedBounds(f: { x: number; y: number; w: number; h: number; rotation: number }) {
   const rad = (f.rotation * Math.PI) / 180;
   const c = Math.abs(Math.cos(rad)), s = Math.abs(Math.sin(rad));
   const bw = f.w * c + f.h * s, bh = f.w * s + f.h * c;
@@ -283,6 +342,16 @@ export function validateLayout(layout: Layout, devices: Device[]): LayoutProblem
       if (d && d.roomId !== f.roomId) problems.push({ target: label, message: `关联设备属于「${roomById.get(d.roomId)?.name ?? d.roomId}」，不能移到其他房间` });
     }
   }
+  const linked = new Map<string, string>();
+  for (const f of layout.furniture) {
+    if (!f.deviceId) continue;
+    const other = linked.get(f.deviceId);
+    if (other) problems.push({ target: f.name ?? f.typeId, message: `设备 #${f.deviceId} 已关联「${other}」，一台设备只能关联一个图元` });
+    else linked.set(f.deviceId, f.name ?? f.typeId);
+  }
+  for (const o of layout.openings) {
+    if (!roomById.get(o.roomId)) problems.push({ target: o.name ?? (o.kind === "door" ? "门" : "窗"), message: "门窗中心不在任何房间内（门窗按中心点所在房间保存）" });
+  }
   return problems;
 }
 
@@ -299,6 +368,7 @@ export function toRoomLayoutJson(layout: Layout, room: Room, version: number, ba
       thickness: w.thickness,
     }))
     .filter((w) => w.x1 !== w.x2 || w.y1 !== w.y2);
+  const mine = layout.openings.filter((o) => o.roomId === room.id);
   return {
     schema: LAYOUT_SCHEMA,
     roomId: backendRoomId,
@@ -308,8 +378,36 @@ export function toRoomLayoutJson(layout: Layout, room: Room, version: number, ba
     layoutVersion: version,
     savedAt: new Date().toISOString(),
     walls,
-    doors: [],
-    windows: [],
+    doors: mine.filter((o) => o.kind === "door").map((o) => toOpeningJson(o, room)),
+    windows: mine.filter((o) => o.kind === "window").map((o) => toOpeningJson(o, room)),
+  };
+}
+
+/**
+ * 前端 Opening → layout_json 条目。门窗通常骑在房间外墙上，外接矩形有一半在房间外，
+ * 所以 x/y/width/height 裁剪到房间画布内（满足后端 LayoutValidator），真实中心与尺寸放在 cx/cy/w/h。
+ */
+export function toOpeningJson(o: Opening, room: Room): OpeningJson {
+  const b = rotatedBounds(o);
+  const left = Math.min(room.w - 1, Math.max(0, Math.round(b.left - room.x)));
+  const top = Math.min(room.h - 1, Math.max(0, Math.round(b.top - room.y)));
+  const right = Math.min(room.w, Math.max(left + 1, Math.round(b.right - room.x)));
+  const bottom = Math.min(room.h, Math.max(top + 1, Math.round(b.bottom - room.y)));
+  return {
+    id: o.id,
+    x: left,
+    y: top,
+    width: right - left,
+    height: bottom - top,
+    cx: Math.round(o.x - room.x),
+    cy: Math.round(o.y - room.y),
+    w: Math.max(1, Math.round(o.w)),
+    h: Math.max(1, Math.round(o.h)),
+    rotation: normAngle(o.rotation),
+    depth: Math.round(o.height3d),
+    elevation: Math.round(o.elevation),
+    name: (o.name ?? "").slice(0, 100),
+    attachedTo: o.attachedTo ?? null,
   };
 }
 

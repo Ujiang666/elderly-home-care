@@ -1,0 +1,142 @@
+// 设备控制区：按后端能力定义（capabilities_json）自动生成控件。
+// 路线 B 后嵌在 Home3D 的属性面板里（2D 或 3D 中点选设备都会显示）；原 Inspector 的控制部分搬到这里。
+import { useEffect, useState } from "react";
+import type { CommandView } from "../bridge/useHouseStore";
+import type { CapabilitySpec, Device, FurnitureType } from "../types";
+
+export function fmtValue(v: unknown, cap?: CapabilitySpec): string {
+  if (v === undefined || v === null || v === "") return "—";
+  if (typeof v === "boolean") return v ? "开" : "关";
+  if (cap?.optionLabels && typeof v === "string") return cap.optionLabels[v] ?? v;
+  if (typeof v === "number") return Number.isInteger(v) ? String(v) : v.toFixed(1);
+  return String(v);
+}
+
+const STATUS_TEXT: Record<CommandView["status"], string> = {
+  PENDING: "发送中…等待模拟器领取",
+  DISPATCHED: "设备执行中…",
+  SUCCESS: "执行成功",
+  FAILED: "执行失败",
+  TIMEOUT: "执行超时",
+  ERROR: "未能下发",
+};
+
+/** 滑块：拖动时只改本地值，松手才下发；设备实际值变化后同步回来 */
+function CapSlider(p: { cap: CapabilitySpec; value: number; disabled: boolean; onCommit: (v: number) => void }) {
+  const [local, setLocal] = useState(p.value);
+  useEffect(() => setLocal(p.value), [p.value]);
+  const commit = () => {
+    if (local !== p.value) p.onCommit(local);
+  };
+  return (
+    <>
+      <input
+        type="range"
+        min={p.cap.min ?? 0}
+        max={p.cap.max ?? 100}
+        step={1}
+        value={local}
+        disabled={p.disabled}
+        onChange={(e) => setLocal(Number(e.target.value))}
+        onPointerUp={commit}
+        onKeyUp={commit}
+      />
+      <span className="val">
+        {local}
+        {p.cap.unit ?? ""}
+      </span>
+    </>
+  );
+}
+
+interface Props {
+  deviceId?: string | null;
+  type?: FurnitureType;
+  device?: Device;
+  command: CommandView | null;
+  onCommand: (deviceId: string, capability: string, value: string | number | boolean) => void;
+}
+
+export default function DeviceControls(p: Props) {
+  const caps = p.type?.capabilities ?? [];
+  const writable = caps.filter((c) => c.writable);
+  const readonlyCaps = caps.filter((c) => !c.writable);
+  const cmd = p.command && p.command.deviceId === p.deviceId ? p.command : null;
+  const busy = !!cmd && (cmd.status === "PENDING" || cmd.status === "DISPATCHED");
+  const canControl = !!p.device && p.device.online && !busy;
+  const send = (key: string, v: string | number | boolean) => p.deviceId && p.onCommand(p.deviceId, key, v);
+
+  if (!p.deviceId) {
+    return <div className="readonly">还没有关联设备实例，暂不能控制。{p.type?.deviceType ? "子女账号可在上方“关联设备”里选择本房间的同类设备。" : ""}</div>;
+  }
+
+  return (
+    <div className="device-controls">
+      <div className="kv">
+        <span>设备</span>
+        <b>
+          {p.device?.name ?? "未注册"}（ID {p.deviceId}）
+        </b>
+      </div>
+      <div className="kv">
+        <span>在线状态</span>
+        <b style={{ color: p.device?.online ? "#4ade80" : "#f87171" }}>{p.device ? (p.device.online ? "在线" : "离线（禁止下发）") : "未注册"}</b>
+      </div>
+      <div className="kv">
+        <span>状态更新时间</span>
+        <b>{p.device?.updatedAt ? new Date(p.device.updatedAt).toLocaleTimeString("zh-CN", { hour12: false }) : "—"}</b>
+      </div>
+
+      {cmd && (
+        <div className={`cmd-status s-${cmd.status.toLowerCase()}`}>
+          <b>{STATUS_TEXT[cmd.status]}</b>
+          {cmd.message && <span>{cmd.message}</span>}
+        </div>
+      )}
+
+      {writable.map((c) => {
+        const cur = p.device?.state[c.key];
+        let control;
+        if (c.dataType === "bool") {
+          control = (
+            <button className={cur ? "active" : ""} disabled={!canControl} onClick={() => send(c.key, !cur)}>
+              {cur ? "开（点击关闭）" : "关（点击打开）"}
+            </button>
+          );
+        } else if (c.dataType === "enum" && c.options) {
+          control = (
+            <select value={String(cur ?? "")} disabled={!canControl} onChange={(e) => send(c.key, e.target.value)}>
+              {cur === undefined && <option value="">—</option>}
+              {c.options.map((o) => (
+                <option key={o} value={o}>
+                  {c.optionLabels?.[o] ?? o}
+                </option>
+              ))}
+            </select>
+          );
+        } else {
+          control = <CapSlider cap={c} value={Number(cur ?? c.min ?? 0)} disabled={!canControl} onCommit={(v) => send(c.key, v)} />;
+        }
+        return (
+          <div className="cap-row" key={c.key}>
+            <span>{c.label}</span>
+            {control}
+          </div>
+        );
+      })}
+
+      {readonlyCaps.length > 0 && <div className="readonly">该设备只上报读数，不提供写入按钮；房间读数见“温度关怀”。</div>}
+      {readonlyCaps.map((c) => (
+        <div className="cap-row" key={c.key}>
+          <span>{c.label}</span>
+          <span className="val">
+            {fmtValue(p.device?.state[c.key], c)}
+            {p.device?.state[c.key] !== undefined ? c.unit ?? "" : ""}
+          </span>
+          <span className="badge">只读</span>
+        </div>
+      ))}
+      <p className="hint">显示的是模拟器回报的实际状态；命令未成功时不会改变显示值。2D 设备图层与 3D 效果同步刷新。</p>
+    </div>
+  );
+}

@@ -95,6 +95,8 @@ function errorText(status: number, body: unknown): string {
   if (status === 404) return "请求的数据不存在";
   if (status === 409) return "数据冲突，请刷新后重试";
   if (status === 502 || status === 504) return "后端服务未启动或无响应";
+  // Vite 代理连不上 8080 时返回 500 且没有 JSON 错误体
+  if (status === 500) return "后端未启动或出错（HTTP 500）：请确认“后端 8080”窗口已启动且没有报错，浏览器打开 http://127.0.0.1:8080/api/health 应返回 UP";
   return `请求失败（HTTP ${status}）`;
 }
 
@@ -199,12 +201,13 @@ export const api = {
       const room = roomById.get(f.roomId)!;
       const body = toBackendFurniture(f, room, idMap.get(f.roomId)!);
       const old = serverItems.get(f.id);
-      if (old && old.roomId === body.roomId) {
+      const sameLink = (old?.deviceId ?? null) === (body.deviceId ?? null);
+      if (old && old.roomId === body.roomId && sameLink) {
         keep.add(f.id);
         if (old.x !== body.x || old.y !== body.y || old.width !== body.width || old.height !== body.height || old.rotation !== body.rotation || old.name !== body.name)
           toUpdate.push({ id: f.id, body });
       } else {
-        // 新物品，或换了房间（后端不支持改 roomId → 删旧建新）
+        // 新物品，或换了房间 / 改了关联设备（后端 PUT 不支持改 roomId 和 deviceId → 删旧建新）
         toCreate.push(body);
       }
     }

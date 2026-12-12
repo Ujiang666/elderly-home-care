@@ -5,6 +5,8 @@ import react from "@vitejs/plugin-react";
 // 用 127.0.0.1 而不是 localhost：后端只监听 IPv4 的 127.0.0.1，Windows 上 localhost 可能先解析成 ::1 导致连接被拒。
 export default defineConfig({
   plugins: [react()],
+  // 3D 视图（three.js）单独打包、按需加载，体积约 1 MB，属正常
+  build: { chunkSizeWarningLimit: 1200 },
   server: {
     port: 5173,
     proxy: {
