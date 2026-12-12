@@ -1,0 +1,224 @@
+import { useRef, useState } from "react";
+import type { ReactNode } from "react";
+import type { ImportResult } from "../lib/importExport";
+import type { LayoutProblem } from "../api/adapter";
+import type { Role, Room } from "../types";
+
+export function Modal(p: { title: string; children: ReactNode; onClose?: () => void; width?: number }) {
+  return (
+    <div className="modal-mask" onMouseDown={(e) => e.target === e.currentTarget && p.onClose?.()}>
+      <div className="modal" style={{ width: p.width ?? 420 }} role="dialog" aria-label={p.title}>
+        <div className="modal-head">
+          <b>{p.title}</b>
+          {p.onClose && (
+            <button className="link" onClick={p.onClose} aria-label="关闭">
+              ✕
+            </button>
+          )}
+        </div>
+        <div className="modal-body">{p.children}</div>
+      </div>
+    </div>
+  );
+}
+
+const DEFAULT_ACCOUNT: Record<Role, string> = { child: "child", elder: "elder" };
+
+export function LoginDialog(p: {
+  role: Role;
+  mock: boolean;
+  error: string | null;
+  busy: boolean;
+  onRole: (r: Role) => void;
+  onSubmit: (username: string, password: string) => void;
+  onCancel?: () => void;
+}) {
+  const [username, setUsername] = useState(DEFAULT_ACCOUNT[p.role]);
+  const [password, setPassword] = useState(p.mock ? `${DEFAULT_ACCOUNT[p.role]}-demo` : "");
+  const switchRole = (r: Role) => {
+    p.onRole(r);
+    setUsername(DEFAULT_ACCOUNT[r]);
+    setPassword(p.mock ? `${DEFAULT_ACCOUNT[r]}-demo` : "");
+  };
+  return (
+    <Modal title="登录" onClose={p.onCancel}>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          p.onSubmit(username.trim(), password);
+        }}
+      >
+        <div className="seg">
+          <button type="button" className={p.role === "child" ? "active" : ""} onClick={() => switchRole("child")}>
+            子女（配置）
+          </button>
+          <button type="button" className={p.role === "elder" ? "active" : ""} onClick={() => switchRole("elder")}>
+            老人（查看与控制）
+          </button>
+        </div>
+        <div className="field">
+          <label>账号</label>
+          <input value={username} autoComplete="username" onChange={(e) => setUsername(e.target.value)} />
+        </div>
+        <div className="field">
+          <label>密码</label>
+          <input type="password" value={password} autoComplete="current-password" onChange={(e) => setPassword(e.target.value)} autoFocus={!p.mock} />
+        </div>
+        {p.error && <div className="error-box">{p.error}</div>}
+        <p className="hint">演示账号见后端 README：子女 child、老人 elder；权限由后端校验，前端只负责显示对应入口。</p>
+        <div className="modal-actions">
+          <button type="submit" className="primary" disabled={p.busy || !username || !password}>
+            {p.busy ? "登录中…" : "登录"}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+export function ImportDialog(p: {
+  rooms: Room[];
+  defaultRoomId: string | null;
+  result: ImportResult | null;
+  onPick: (file: File, targetRoomId: string | null) => void;
+  onApply: () => void;
+  onClose: () => void;
+}) {
+  const fileRef = useRef<HTMLInputElement | null>(null);
+  const [target, setTarget] = useState<string>(p.defaultRoomId ?? p.rooms[0]?.id ?? "");
+  const r = p.result;
+  return (
+    <Modal title="导入物品（CSV / JSON）" onClose={p.onClose} width={560}>
+      {!r ? (
+        <>
+          <p className="hint">
+            支持本系统导出的文件（含 roomId 列），以及后端单房间导出的 CSV（表头 type,name,x,y,width,height,rotation,deviceId）。
+            后者没有房间列，会导入到下面选择的房间。坐标是房间内左上角，单位 cm。
+          </p>
+          <div className="field">
+            <label>没有房间列时导入到</label>
+            <select value={target} onChange={(e) => setTarget(e.target.value)}>
+              {p.rooms.map((room) => (
+                <option key={room.id} value={room.id}>
+                  {room.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="modal-actions">
+            <button className="primary" onClick={() => fileRef.current?.click()}>
+              选择文件…
+            </button>
+          </div>
+          <input
+            ref={fileRef}
+            type="file"
+            accept=".json,.csv,application/json,text/csv"
+            style={{ display: "none" }}
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) p.onPick(f, target || null);
+              e.target.value = "";
+            }}
+          />
+        </>
+      ) : (
+        <>
+          <div className="import-summary">
+            <div>
+              <b>{r.total}</b>
+              <span>文件中的条目（{r.format}）</span>
+            </div>
+            <div className="ok">
+              <b>{r.items.length}</b>
+              <span>校验通过</span>
+            </div>
+            <div className={r.errors.length ? "bad" : ""}>
+              <b>{r.errors.length}</b>
+              <span>出错已跳过</span>
+            </div>
+          </div>
+          {r.errors.length > 0 && (
+            <div className="error-list">
+              <table className="list">
+                <thead>
+                  <tr>
+                    <th style={{ width: 70 }}>{r.format === "CSV" ? "行号" : "序号"}</th>
+                    <th>原因</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {r.errors.map((e, i) => (
+                    <tr key={i}>
+                      <td>{e.line || "—"}</td>
+                      <td>{e.message}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          <p className="hint">点“加入平面图”后，通过校验的物品会作为新物品加到图上，按“保存布局”后写入后端；错误行不会导入。</p>
+          <div className="modal-actions">
+            <button onClick={p.onClose}>取消</button>
+            <button className="primary" disabled={r.items.length === 0} onClick={p.onApply}>
+              加入平面图（{r.items.length} 件）
+            </button>
+          </div>
+        </>
+      )}
+    </Modal>
+  );
+}
+
+export function RoomNameDialog(p: { size: { w: number; h: number }; existing: string[]; onOk: (name: string) => void; onCancel: () => void }) {
+  const [name, setName] = useState(`房间${p.existing.length + 1}`);
+  const dup = p.existing.includes(name.trim());
+  return (
+    <Modal title="新建房间" onClose={p.onCancel}>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (name.trim() && !dup) p.onOk(name.trim());
+        }}
+      >
+        <p className="hint">
+          尺寸 {(p.size.w / 100).toFixed(1)} m × {(p.size.h / 100).toFixed(1)} m，会自动生成四面外墙。
+        </p>
+        <div className="field">
+          <label>房间名称</label>
+          <input value={name} maxLength={100} autoFocus onChange={(e) => setName(e.target.value)} />
+        </div>
+        {dup && <div className="error-box">已有同名房间（后端要求房间名唯一）</div>}
+        <div className="modal-actions">
+          <button type="button" onClick={p.onCancel}>
+            取消
+          </button>
+          <button type="submit" className="primary" disabled={!name.trim() || dup}>
+            创建
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+export function ProblemsDialog(p: { problems: LayoutProblem[]; onClose: () => void; onLocate: (target: string) => void }) {
+  return (
+    <Modal title={`无法保存：${p.problems.length} 处问题`} onClose={p.onClose} width={520}>
+      <p className="hint">按需求规格 UC-F3，家具超出房间轮廓、坐标为负或超出画布时拒绝保存。请调整后再保存。</p>
+      <ul className="problems">
+        {p.problems.map((x, i) => (
+          <li key={i} onClick={() => p.onLocate(x.target)}>
+            <b>{x.target}</b>：{x.message}
+          </li>
+        ))}
+      </ul>
+      <div className="modal-actions">
+        <button className="primary" onClick={p.onClose}>
+          知道了
+        </button>
+      </div>
+    </Modal>
+  );
+}
