@@ -1,8 +1,84 @@
 # 独居老人居家温度关怀系统
 
-当前仓库先实现后端与模拟器对接接口。前端和设备模拟器由另一位组员在本仓库后续加入。
+软件工程课程设计（2026）· 叶妍泽（组长，后端 / 数据 / 控制）、吴依鸣（前端 / 平面图 / 设备模拟器）
 
-## 运行
+浏览器里跑通一条链路：**建房间和平面图 → 从家具库布放家具与设备 → 保存并重新打开 → 点选设备下发命令 → 模拟器执行 → 后端保存实际状态 → 平面图、设备列表和控制面板一致显示**。
+
+## 仓库结构
+
+```
+├── backend/              Spring Boot 后端（叶妍泽）：REST 接口、数据、命令与状态
+├── frontend/             React 19 + Vite + TypeScript 网页（吴依鸣）：家具库、平面图、物品清单、控制、温度关怀
+├── simulator/            设备模拟器（吴依鸣）：命令执行、两处温湿度采样、室外环境、故障注入
+├── sql/                  MySQL 建库脚本（表结构由后端启动时创建）
+├── docs/                 课程文档，按 01- 顺序编号，索引见 docs/README.md
+├── docker-compose.yml    可选：本机没装 MySQL 时用 Docker 起一个
+├── start-all.ps1         Windows 一键启动（后端 + 模拟器 + 前端）
+├── start.sh              Linux / macOS / Git Bash 一键启动
+├── start-backend.ps1     只启动后端
+└── README.md
+```
+
+## 快速开始
+
+需要：JDK 21、Maven 3.9+、Node.js 18+（推荐 20/22 LTS）、Chrome 或 Edge。
+
+```powershell
+# Windows，在仓库根目录
+./start-all.ps1 -Demo        # 启动全部并写入演示数据；首次启动后端需下载依赖，约 1～3 分钟
+```
+
+```bash
+# Linux / macOS / Git Bash
+./start.sh --demo
+```
+
+| 地址 | 内容 |
+| --- | --- |
+| http://localhost:5173 | 网页（子女 `child` / `child-demo`，老人 `elder` / `elder-demo`） |
+| http://127.0.0.1:5180 | 设备模拟器控制台：注入离线 / 失败 / 超时，切换季节，一键重置 |
+| http://127.0.0.1:8080/api/health | 后端健康检查 |
+
+**两套数据**：`-Reset` 清空数据库 = 空白环境（只有房间、账号和 13 台设备）；`-Demo` 写入完整演示数据（主卧、客厅的墙体与家具，13 台设备全部布放）。`./start-all.ps1 -Reset -Demo` 可随时回到干净的演示起点。
+
+### 分别启动
+
+```powershell
+cd backend;   mvn spring-boot:run                # 1. 后端 8080
+cd simulator; node src/index.mjs                 # 2. 设备模拟器（无第三方依赖，不用 npm install）
+cd simulator; node scripts/seed-demo.mjs         #    可选：写入演示数据
+cd frontend;  npm install; npm run dev           # 3. 网页 5173
+```
+
+前端读取 `frontend/.env`：`VITE_USE_MOCK=false` 连接真实后端；不建该文件或设为 `true` 时使用浏览器内的模拟数据，后端没起也能演示界面（右上角显示“本地模拟数据”）。
+
+## 前端（frontend/）
+
+见 [frontend/README.md](frontend/README.md)。要点：整屋平面图（自建 Canvas 2D 界面，复用 Home3D 约束 / 碰撞引擎，见 [docs/09](docs/09-平面图方案与Home3D引擎复用.md)）、0.5 m 网格（Alt 切 10 cm）、15 cm 角点吸附、碰撞避让、15° 旋转、保存前校验与版本冲突检测、物品清单筛选搜索与逐行容错导入导出、按后端能力定义自动生成的设备控件、分房间的温度关怀。
+
+## 设备模拟器（simulator/）
+
+见 [simulator/README.md](simulator/README.md)。模拟 13 台设备中的灯、空调、窗帘执行命令，主卧 / 客厅两台温湿度传感器独立采样，室外温度 / 季节 / 光照由本地环境模拟器提供（不计入 13 台设备）；可控地注入离线、失败、超时；同一随机种子可重复演示。
+
+## 文档
+
+见 [docs/README.md](docs/README.md)。接口约定以 [docs/05-接口契约.md](docs/05-接口契约.md) 为准（含前后端坐标换算、命令与回报、导入导出格式）。
+
+## 致谢
+
+平面图的墙体端点吸附与家具碰撞避让复用了 [Home3D](https://github.com/lohith9/Home_View)（commit 392bb92）的 `src/engine/constraintEngine.js` 与 `collisionEngine.js`，依据课程设计指导书 4.3 路线 C，详见 `frontend/src/engine/home3d/README.md`。
+
+## 分支约定
+
+`main` 只放合并后的稳定版本；功能在 `feature/*` 分支开发（后端 `feature/backend-core`，前端与模拟器 `feature/frontend-plan`），提交信息用 `feat:` / `fix:` / `docs:` / `refactor:` / `test:` 前缀，不直接提交到 `main`。
+
+---
+
+## 后端（backend/）
+
+> 以下为后端说明（叶妍泽），原文保留。
+
+### 运行
 
 需要 JDK 21 和 Maven 3.9+。在 `backend` 目录执行：
 
@@ -24,7 +100,7 @@ mvn spring-boot:run '-Dspring-boot.run.profiles=mysql'
 
 MySQL 和 H2 使用不同建表脚本。项目不保存数据库密码。运行测试：`mvn test`。
 
-## 接口约定
+### 接口约定
 
 所有 URL 以 `/api` 开头；请求/响应使用 JSON，时间由数据库保存，错误统一返回 `{"error":"原因","status":400}`。画布坐标与尺寸用像素；温度用 ℃，湿度用 %。布局中的墙体使用 `x1,y1,x2,y2`；门窗使用 `x,y,width,height`，坐标不能超出房间画布。`roomId` 和 `canvas.width/height` 可附带，附带时必须与房间一致。
 
@@ -64,7 +140,7 @@ MySQL 和 H2 使用不同建表脚本。项目不保存数据库密码。运行�
 
 例：`POST /api/sensors/3/samples` 请求体 `{"temperature":24.5,"humidity":55}`。前端按 `roomId` 分别查询主卧和客厅。
 
-## 当前待联调项
+### 当前待联调项
 
 - 当前家庭与演示账号已保存在数据库中，仍采用 HTTP Basic；尚未实现密码修改和网页登录流程。
 - 模拟器由组员实现；当前提供命令轮询、领取和回报接口，需与组员联调执行结果。
