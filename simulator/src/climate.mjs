@@ -1,0 +1,128 @@
+// 本地环境模拟器：室外温度 / 季节 / 光照（不计入 13 台设备），以及每个房间独立的室温湿度模型。
+// 所有随机数来自带种子的 PRNG，同一种子、同一操作序列得到同一读数，便于重复演示与写测试报告。
+
+export function mulberry32(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const SEASON_BY_MONTH = ["WINTER", "WINTER", "SPRING", "SPRING", "SPRING", "SUMMER", "SUMMER", "SUMMER", "AUTUMN", "AUTUMN", "AUTUMN", "WINTER"];
+/** 季节参数：室外日均温、昼夜温差半幅、无空调时室内高于室外的幅度、目标湿度、最大光照 */
+const SEASON = {
+  SPRING: { mean: 16, amp: 5, indoorOffset: 4, humidity: 55, light: 85 },
+  SUMMER: { mean: 30, amp: 4, indoorOffset: 1, humidity: 65, light: 100 },
+  AUTUMN: { mean: 17, amp: 5, indoorOffset: 4, humidity: 50, light: 80 },
+  WINTER: { mean: 5, amp: 4, indoorOffset: 9, humidity: 42, light: 60 },
+};
+
+export class Environment {
+  constructor({ season, timeScale, seed }) {
+    this.fixedSeason = season === "AUTO" ? null : season;
+    this.timeScale = timeScale;
+    this.seed = seed;
+    this.reset();
+  }
+
+  reset() {
+    this.rand = mulberry32(this.seed);
+    this.startReal = Date.now();
+    // 模拟时钟从当天 08:00 开始，保证每次重置后的光照/温度曲线相同
+    const d = new Date();
+    d.setHours(8, 0, 0, 0);
+    this.startSim = d.getTime();
+    this.manualOutdoor = null;
+  }
+
+  now() {
+    return new Date(this.startSim + (Date.now() - this.startReal) * this.timeScale);
+  }
+
+  season() {
+    return this.fixedSeason ?? SEASON_BY_MONTH[this.now().getMonth()];
+  }
+
+  setSeason(season) {
+    this.fixedSeason = season === "AUTO" ? null : season;
+  }
+
+  params() {
+    return SEASON[this.season()];
+  }
+
+  /** 室外温度：日均温 + 正弦昼夜变化（14 点最高） */
+  outdoorTemperature() {
+    if (this.manualOutdoor != null) return this.manualOutdoor;
+    const p = this.params();
+    const t = this.now();
+    const hour = t.getHours() + t.getMinutes() / 60;
+    const v = p.mean + p.amp * Math.cos(((hour - 14) / 24) * 2 * Math.PI);
+    return Math.round(v * 10) / 10;
+  }
+
+  /** 光照 0～100：日出 6 点、日落 18 点 */
+  lightLevel() {
+    const t = this.now();
+    const hour = t.getHours() + t.getMinutes() / 60;
+    if (hour < 6 || hour > 18) return 0;
+    return Math.round(this.params().light * Math.sin(((hour - 6) / 12) * Math.PI));
+  }
+
+  snapshot() {
+    return { outdoorTemperature: this.outdoorTemperature(), season: this.season(), lightLevel: this.lightLevel() };
+  }
+}
+
+/**
+ * 单个房间的温湿度：无空调时以 1 小时时间常数趋向“室外温度 + 季节偏移”，
+ * 空调开启时以 10 分钟时间常数趋向目标温度（制冷只降、制热只升、自动双向）。
+ */
+export class RoomClimate {
+  constructor(roomId, name, env, initialOffset) {
+    this.roomId = roomId;
+    this.name = name;
+    this.env = env;
+    this.initialOffset = initialOffset;
+    this.reset();
+  }
+
+  reset() {
+    const p = this.env.params();
+    this.temperature = this.env.outdoorTemperature() + p.indoorOffset + this.initialOffset;
+    this.humidity = p.humidity;
+    this.lastStep = Date.now();
+  }
+
+  /** ac: { power, mode, targetTemperature } 或 null */
+  step(ac) {
+    const now = Date.now();
+    const dt = ((now - this.lastStep) / 1000) * this.env.timeScale; // 模拟秒
+    this.lastStep = now;
+    const p = this.env.params();
+    const equilibrium = this.env.outdoorTemperature() + p.indoorOffset + this.initialOffset;
+    let dT = (equilibrium - this.temperature) * (1 - Math.exp(-dt / 3600));
+    let humidityTarget = p.humidity;
+    if (ac && ac.power === true && typeof ac.targetTemperature === "number") {
+      const diff = ac.targetTemperature - this.temperature;
+      const mode = ac.mode ?? "AUTO";
+      const allowed = mode === "AUTO" || (mode === "COOL" && diff < 0) || (mode === "HEAT" && diff > 0);
+      if (allowed) dT += diff * (1 - Math.exp(-dt / 600));
+      if (mode === "COOL") humidityTarget -= 10;
+      if (mode === "HEAT") humidityTarget -= 6;
+    }
+    this.temperature += dT;
+    this.humidity += (humidityTarget - this.humidity) * (1 - Math.exp(-dt / 1800));
+    const noise = (this.env.rand() - 0.5) * 0.1;
+    this.temperature = Math.min(79, Math.max(-39, this.temperature));
+    this.humidity = Math.min(99, Math.max(1, this.humidity));
+    return {
+      temperature: Math.round((this.temperature + noise) * 10) / 10,
+      humidity: Math.round(this.humidity),
+    };
+  }
+}

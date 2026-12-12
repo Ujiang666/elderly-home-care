@@ -1,0 +1,16 @@
+{
+  "name": "elderly-home-care-simulator",
+  "private": true,
+  "version": "0.1.0",
+  "description": "独居老人居家温度关怀系统 · 设备模拟器（灯/空调/窗帘命令执行、两处温湿度采样、室外环境、故障注入）",
+  "type": "module",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node src/index.mjs",
+    "start:winter": "node src/index.mjs --season=WINTER",
+    "seed:demo": "node scripts/seed-demo.mjs",
+    "test": "node --test"
+  }
+}
