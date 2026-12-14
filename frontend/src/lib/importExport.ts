@@ -9,7 +9,12 @@ import type { Device, FurnitureItem, FurnitureType, Layout, Room } from "../type
 
 export const EXPORT_HEADERS = ["roomId", "roomName", "type", "name", "x", "y", "width", "height", "rotation", "deviceId"] as const;
 
+class UnknownType extends Error {
+  constructor(readonly code: string) { super(`家具类型 ${code} 未注册`); }
+}
+
 export interface ImportError {
+  unknownType?: string;
   /** 文件中的行号（CSV 含表头，从 1 开始）或 JSON 数组序号（从 1 开始） */
   line: number;
   message: string;
@@ -140,7 +145,7 @@ function rowToItem(raw: Record<string, unknown>, ctx: Ctx, linked: Set<string>):
   const typeCode = String(pick("type") ?? pick("typeId") ?? "").trim().toUpperCase();
   if (!typeCode) throw new Error("缺少 type");
   const type = ctx.types.find((t) => t.typeId.toUpperCase() === typeCode);
-  if (!type) throw new Error(`家具类型 ${typeCode} 未注册`);
+  if (!type) throw new UnknownType(typeCode);
 
   const name = String(pick("name") ?? "").trim() || type.name;
   if (name.length > 100) throw new Error("name 超过 100 个字符");
@@ -168,6 +173,7 @@ function rowToItem(raw: Record<string, unknown>, ctx: Ctx, linked: Set<string>):
 
   // 设备关联
   const dev = pick("deviceId");
+  if (type.deviceType && !String(dev ?? "").trim()) throw new Error("设备必须填写已注册的模拟设备编号 deviceId");
   if (dev != null && String(dev).trim() !== "") {
     const deviceId = String(dev).trim();
     const device = ctx.devices.find((d) => d.deviceId === deviceId);
@@ -208,7 +214,7 @@ export function importText(fileName: string, text: string, ctx: Ctx): ImportResu
       try {
         items.push(rowToItem(raw, ctx, linked));
       } catch (e) {
-        errors.push({ line, message: (e as Error).message });
+        errors.push({ line, message: (e as Error).message, unknownType: e instanceof UnknownType ? e.code : undefined });
       }
     });
     return { format: "CSV", total: rows.length - 1, items, errors };
@@ -227,7 +233,7 @@ export function importText(fileName: string, text: string, ctx: Ctx): ImportResu
       if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("该项不是对象");
       items.push(rowToItem(raw as Record<string, unknown>, ctx, linked));
     } catch (e) {
-      errors.push({ line: i + 1, message: (e as Error).message });
+      errors.push({ line: i + 1, message: (e as Error).message, unknownType: e instanceof UnknownType ? e.code : undefined });
     }
   });
   return { format: "JSON", total: list.length, items, errors };

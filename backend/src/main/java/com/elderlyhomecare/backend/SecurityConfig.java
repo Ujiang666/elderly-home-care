@@ -42,7 +42,7 @@ public class SecurityConfig {
                 .requestMatchers(HttpMethod.PUT,"/api/environment").hasRole("SIMULATOR")
                 .requestMatchers(HttpMethod.POST,"/api/rooms","/api/furniture-types","/api/device-types","/api/devices","/api/furniture","/api/rooms/*/furniture/import","/api/rooms/*/furniture/import.csv").hasRole("CHILD")
                 .requestMatchers(HttpMethod.PUT,"/api/rooms/*/layout","/api/rooms/*/comfort","/api/furniture/*").hasRole("CHILD")
-                .requestMatchers(HttpMethod.DELETE,"/api/furniture/*").hasRole("CHILD")
+                .requestMatchers(HttpMethod.DELETE,"/api/furniture/*","/api/rooms/*").hasRole("CHILD")
                 .requestMatchers("/api/**").hasAnyRole("ELDER","CHILD")
                 .anyRequest().denyAll())
             .httpBasic(Customizer.withDefaults());

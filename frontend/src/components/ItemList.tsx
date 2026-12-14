@@ -1,5 +1,10 @@
+import { useState } from "react";
+import { deviceVisual } from "../bridge/deviceVisual";
+import { api } from "../api/client";
+import { loadHouse } from "../bridge/persistence";
+import { notify, useHouseStore } from "../bridge/useHouseStore";
 import { CATEGORIES, sketchDataUrl } from "../data/catalog";
-import type { Device, FurnitureItem, FurnitureType, Layout } from "../types";
+import type { Device, FurnitureItem, FurnitureType, Layout, RoomSample } from "../types";
 
 export interface ListFilter {
   q: string;
@@ -11,6 +16,7 @@ interface Props {
   layout: Layout;
   types: FurnitureType[];
   devices: Device[];
+  samples: RoomSample[];
   selectedId: string | null;
   filter: ListFilter;
   readOnly: boolean;
@@ -31,13 +37,42 @@ export function filterItems(layout: Layout, types: FurnitureType[], f: ListFilte
 }
 
 export default function ItemList(p: Props) {
+  const [chosenType, setChosenType] = useState("");
+  const [adding, setAdding] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const dirty = useHouseStore(s => s.dirty || s.saving);
   const typeOf = (id: string) => p.types.find((t) => t.typeId === id);
   const roomOf = (id: string) => p.layout.rooms.find((r) => r.id === id);
   const rows = filterItems(p.layout, p.types, p.filter);
   const set = (patch: Partial<ListFilter>) => p.onFilter({ ...p.filter, ...patch });
 
   return (
-    <div className="panel-body">
+    <div className="panel-body item-panel">
+      {!p.readOnly && !adding && <button className="primary" onClick={() => setAdding(!adding)} disabled={busy}>新增物品 / 设备</button>}
+      {adding && <form className="filters item-create" onSubmit={async e => {
+        e.preventDefault();
+        if (busy || dirty) return;
+        const fields = new FormData(e.currentTarget);
+        const type = typeOf(String(fields.get("type")));
+        if (!type) return;
+        setBusy(true);
+        try {
+          if (type.deviceType) await api.createDevice(Number(fields.get("room")), type.deviceType, String(fields.get("name")).trim());
+          else await api.createItem({name:String(fields.get("name")).trim(), type:type.typeId, roomId:Number(fields.get("room")), x:Number(fields.get("x")), y:Number(fields.get("y")), createDevice:!!type.deviceType});
+          setAdding(false);
+          p.onFilter({q:"", roomId:"all", cat:"全部"});
+          if (await loadHouse()) notify(type.deviceType ? "设备已新增，请从设备库拖入所选房间" : "物品已保存");
+        } catch (error) { notify(error instanceof Error ? error.message : "新增失败", "error"); }
+        finally { setBusy(false); }
+      }}>
+        <strong className="full-row">新增物品 / 设备</strong>
+        <label className="full-row">名称<input name="name" required placeholder="输入物品名称" /></label>
+        <label>类型<select name="type" value={chosenType || p.types[0]?.typeId || ""} onChange={e => setChosenType(e.target.value)}>{p.types.map(t => <option key={t.typeId} value={t.typeId}>{t.name}</option>)}</select></label>
+        <label>房间<select name="room" required>{p.layout.rooms.filter(r => /^\d+$/.test(r.id)).map(r => <option key={r.id} value={r.id}>{r.name}</option>)}</select></label>
+        {!typeOf(chosenType || p.types[0]?.typeId)?.deviceType && ["x","y"].map(axis => <label key={axis}>距房间{axis === "x" ? "左侧" : "上侧"}（cm）<input name={axis} type="number" min="0" step="1" defaultValue="0" required /></label>)}
+        {dirty && <span className="full-row">请先保存当前布局</span>}
+        <div className="item-actions full-row"><button type="button" disabled={busy} onClick={() => setAdding(false)}>取消</button><button type="submit" className="primary" disabled={busy || dirty}>{busy ? "正在保存…" : "确认新增"}</button></div>
+      </form>}
       <div className="filters">
         <input placeholder="搜索名称 / 类别" value={p.filter.q} onChange={(e) => set({ q: e.target.value })} />
         <select value={p.filter.roomId} onChange={(e) => set({ roomId: e.target.value })}>
@@ -65,15 +100,17 @@ export default function ItemList(p: Props) {
             <th>名称</th>
             <th>类别</th>
             <th>房间</th>
-            <th>位置(cm)</th>
+            <th title="物品左上角距房间左侧、上侧的距离，单位为厘米">房内位置</th>
             <th>设备</th>
             {!p.readOnly && <th />}
           </tr>
         </thead>
         <tbody>
           {rows.map((f) => {
+            const room = roomOf(f.roomId);
             const t = typeOf(f.typeId);
             const d = f.deviceId ? p.devices.find((x) => x.deviceId === f.deviceId) : undefined;
+            const status = d && deviceVisual(d.typeId, d, p.samples.find(s => s.roomId === d.roomId));
             return (
               <tr key={f.id} className={p.selectedId === f.id ? "sel" : ""} onClick={() => p.onSelect(f.id)} title="点击在平面图上定位">
                 <td>
@@ -84,9 +121,14 @@ export default function ItemList(p: Props) {
                 <td>{t?.category}</td>
                 <td>{roomOf(f.roomId)?.name ?? f.roomId}</td>
                 <td>
-                  {Math.round(f.x)},{Math.round(f.y)}
+                  {room ? <small>左 {Math.round(f.x - f.w / 2 - room.x)} cm<br/>上 {Math.round(f.y - f.h / 2 - room.y)} cm</small> : "—"}
                 </td>
-                <td>{d ? <span style={{ color: d.online ? "#15803d" : "#b91c1c" }}>{d.online ? "在线" : "离线"}</span> : f.deviceId ? `#${f.deviceId}` : "—"}</td>
+                <td>{d && status ? (
+                  <span className="item-device-state" tabIndex={0} aria-describedby={`device-state-${f.id}`} data-online={d.online}>
+                    {d.online ? "在线" : "离线"}
+                    <span role="tooltip" id={`device-state-${f.id}`}>{status.label}</span>
+                  </span>
+                ) : f.deviceId ? `#${f.deviceId}` : "—"}</td>
                 {!p.readOnly && (
                   <td>
                     <button
@@ -112,7 +154,6 @@ export default function ItemList(p: Props) {
           )}
         </tbody>
       </table>
-      <p className="hint">位置为家具中心点在整屋画布中的坐标；导出文件里是房间内左上角坐标（与后端一致）。</p>
     </div>
   );
 }

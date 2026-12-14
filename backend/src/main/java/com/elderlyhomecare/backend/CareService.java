@@ -59,6 +59,18 @@ public class CareService {
     public Map<String,Object> decode(String s) { return json.readValue(s,Map.class); }
 
     @Transactional
+    public void deleteRoom(long id) {
+        if (db.lockRoom(id) == null) throw new ApiException(HttpStatus.NOT_FOUND, "房间不存在");
+        if (db.roomFurnitureCount(id) > 0 || !db.roomDevices(id).isEmpty())
+            throw new ApiException(HttpStatus.CONFLICT, "房间里还有家具或归属该房间的设备，无法删除");
+        if (db.roomSampleCount(id) > 0)
+            throw new ApiException(HttpStatus.CONFLICT, "此房间有历史采样记录，无法删除");
+        db.deleteRoomComfort(id);
+        db.unlinkRoom(id);
+        db.deleteRoom(id);
+    }
+
+    @Transactional
     public Map<String,Object> addRoom(Map<String,Object> body) {
         int w=(int)number(body.get("width"),"width"), h=(int)number(body.get("height"),"height");
         if(w<100||h<100||w>10000||h>10000) throw new IllegalArgumentException("画布宽高须在100到10000之间");
@@ -79,6 +91,7 @@ public class CareService {
         LayoutValidator.validate(value,roomId,number(field(room,"WIDTH"),"width"),number(field(room,"HEIGHT"),"height"));
         db.saveLayout(roomId,encode(value)); return db.layout(roomId);
     }
+    @Transactional
     public Map<String,Object> addItem(Map<String,Object> body) {
         long roomId=number(body.get("roomId"),"roomId");
         Map<String,Object> room=required(db.room(roomId),"房间");
@@ -93,6 +106,17 @@ public class CareService {
         row.put("x",x);row.put("y",y);row.put("width",w);row.put("height",h);
         row.put("rotation",body.containsKey("rotation")?number(body.get("rotation"),"rotation"):0);
         Object deviceId=body.get("deviceId");
+        if (Boolean.TRUE.equals(body.get("createDevice"))) {
+            Object code = field(furnitureType,"DEVICE_TYPE");
+            if (code == null || deviceId != null) throw new IllegalArgumentException("请选择设备类型且不要指定已有设备");
+            Map<String,Object> initial = switch (code.toString()) {
+                case "AC" -> Map.of("power",false,"mode","AUTO","fanSpeed","AUTO","targetTemperature",26);
+                case "LIGHT" -> Map.of("power",false,"brightness",50,"colorTemperature",4000);
+                case "CURTAIN" -> Map.of("position",0);
+                default -> Map.of();
+            };
+            deviceId = addDevice(Map.of("roomId",roomId,"name",row.get("name"),"type",code,"state",initial)).get("id");
+        }
         if(deviceId!=null) {
             Map<String,Object> device=required(db.device(number(deviceId,"deviceId")),"设备");
             if(number(field(device,"ROOM_ID"),"roomId")!=roomId) throw new IllegalArgumentException("设备与家具必须属于同一房间");
@@ -102,6 +126,7 @@ public class CareService {
         }
         db.addItem(row); return required(db.item(number(row.get("id"),"id")),"家具");
     }
+    @Transactional
     public Map<String,Object> addFurnitureType(Map<String,Object> body) {
         String code=name(body.get("code"),"code").toUpperCase(Locale.ROOT);
         if(!code.matches("[A-Z0-9_]{2,40}"))throw new IllegalArgumentException("家具类型代码格式不正确");
@@ -109,6 +134,10 @@ public class CareService {
         long width=number(body.get("defaultWidth"),"defaultWidth"),height=number(body.get("defaultHeight"),"defaultHeight");
         if(width<=0||height<=0||width>10000||height>10000)throw new IllegalArgumentException("默认尺寸必须大于0且不超过10000");
         Object deviceType=body.get("deviceType");
+        if(body.containsKey("capabilities")){
+            if(!code.equals(deviceType))throw new IllegalArgumentException("新设备类型必须与模板代码一致");
+            addDeviceType(Map.of("code",code,"capabilities",body.get("capabilities")));
+        }
         if(deviceType!=null)required(db.deviceType(String.valueOf(deviceType)),"设备类型");
         Map<String,Object> row=new HashMap<>();row.put("code",code);row.put("name",name(body.get("name"),"name"));row.put("category",name(body.get("category"),"category"));
         row.put("defaultWidth",width);row.put("defaultHeight",height);row.put("deviceType",deviceType);
@@ -180,7 +209,11 @@ public class CareService {
             if(!(entry.getKey() instanceof String key))throw new IllegalArgumentException("状态键必须是字符串");
             validateValue(capability(type,key),key,entry.getValue());
         }
-        Map<String,Object> row=new HashMap<>();row.put("roomId",roomId);row.put("type",type);row.put("name",name(body.get("name"),"name"));row.put("online",true);row.put("stateJson",encode(state));
+        Map<String,Object> row=new HashMap<>();row.put("roomId",roomId);row.put("type",type);row.put("name",name(body.get("name"),"name"));row.put("online",true);
+        Map<Object,Object> initial=new HashMap<>(state);
+        if(type.equals("AC")) initial.putIfAbsent("fanSpeed","AUTO");
+        if(type.equals("LIGHT")) initial.putIfAbsent("colorTemperature",4000);
+        row.put("stateJson",encode(initial));
         db.addDevice(row);return output(required(db.device(number(row.get("id"),"id")),"设备"));
     }
     public Map<String,Object> validateCommand(Map<String,Object> device,String key,Object value) {

@@ -38,13 +38,19 @@ const USERS: Record<string, { password: string; role: "ELDER" | "CHILD" | "SIMUL
   simulator: { password: "simulator-demo", role: "SIMULATOR", displayName: "设备模拟器" },
 };
 
+function typeDefaults(type: string): Record<string, unknown> {
+  if (type === "AC") return {fanSpeed:"AUTO"};
+  if (type === "LIGHT") return {colorTemperature:4000};
+  return {};
+}
 const DEVICE_TYPES: Record<string, Row> = {
   AC: {
     power: { type: "boolean", writable: true },
+    fanSpeed: { type: "enum", values: ["AUTO","LOW","MEDIUM","HIGH"], writable: true },
     targetTemperature: { type: "number", min: 16, max: 30, unit: "℃", writable: true },
     mode: { type: "enum", values: ["COOL", "HEAT", "AUTO"], writable: true },
   },
-  LIGHT: { power: { type: "boolean", writable: true }, brightness: { type: "number", min: 0, max: 100, unit: "%", writable: true } },
+  LIGHT: { colorTemperature: {type:"number", min:2700, max:6500, unit:"K", writable:true}, power: { type: "boolean", writable: true }, brightness: { type: "number", min: 0, max: 100, unit: "%", writable: true } },
   CURTAIN: { position: { type: "number", min: 0, max: 100, unit: "%", writable: true } },
   SENSOR: { temperature: { type: "number", unit: "℃", writable: false }, humidity: { type: "number", unit: "%", writable: false } },
 };
@@ -97,7 +103,7 @@ function seed(demoLayout = true): Db {
   };
   // 与 SeedData.java 相同的 13 台设备和插入顺序（ID 1～13）
   const add = (roomId: number, type: string, name: string, state: Row) =>
-    db.devices.push({ id: db.devices.length + 1, roomId, type, name, online: true, stateJson: JSON.stringify(state), updatedAt: now() });
+    db.devices.push({ id: db.devices.length + 1, roomId, type, name, online: true, stateJson: JSON.stringify({...typeDefaults(type), ...state}), updatedAt: now() });
   const ac = { power: false, targetTemperature: 26, mode: "AUTO" };
   add(1, "AC", "主卧空调", ac);
   add(2, "AC", "客厅空调", ac);
@@ -178,6 +184,12 @@ export class MockBackend {
   constructor(private opts: MockOptions) {
     const text = opts.load?.();
     this.db = text ? (JSON.parse(text) as Db) : seed(opts.demoLayout !== false);
+    if (text) {
+      this.db.deviceTypes.AC.fanSpeed ??= DEVICE_TYPES.AC.fanSpeed;
+      this.db.deviceTypes.LIGHT.colorTemperature ??= DEVICE_TYPES.LIGHT.colorTemperature;
+      for (const d of this.db.devices) d.stateJson = JSON.stringify({...typeDefaults(d.type), ...JSON.parse(d.stateJson)});
+      this.persist();
+    }
   }
 
   reset() {
@@ -230,7 +242,7 @@ export class MockBackend {
     if (method === "PUT" && m(/^\/environment$/)) return need("SIMULATOR");
     if (method === "POST" && (m(/^\/(rooms|furniture-types|device-types|devices|furniture)$/) || m(/^\/rooms\/[^/]+\/furniture\/import(\.csv)?$/))) return need("CHILD");
     if (method === "PUT" && (m(/^\/rooms\/[^/]+\/(layout|comfort)$/) || m(/^\/furniture\/[^/]+$/))) return need("CHILD");
-    if (method === "DELETE" && m(/^\/furniture\/[^/]+$/)) return need("CHILD");
+    if (method === "DELETE" && m(/^\/(?:rooms|furniture)\/[^/]+$/)) return need("CHILD");
     if (role !== "ELDER" && role !== "CHILD") throw new HttpError(403, "无权限");
   }
 
@@ -244,6 +256,15 @@ export class MockBackend {
     if (is("GET", /^\/family$/)) return { id: 1, name: "独居老人之家" };
     if (is("GET", /^\/users$/)) return Object.entries(USERS).map(([username, u], i) => ({ id: i + 1, familyId: u.role === "SIMULATOR" ? null : 1, username, displayName: u.displayName, role: u.role }));
     if (is("GET", /^\/rooms$/)) return db.rooms;
+    if (is("DELETE", /^\/rooms\/(\d+)$/)) {
+      const id = +p![1];
+      this.room(id);
+      if ([...db.devices, ...db.furniture, ...db.samples].some(row => row.roomId === id))
+        throw new HttpError(409, "房间里还有家具、设备或采样记录，无法删除");
+      db.comfort = db.comfort.filter(row => row.roomId !== id);
+      db.rooms = db.rooms.filter(row => row.id !== id);
+      return {deleted:true};
+    }
     if (is("POST", /^\/rooms$/)) return this.addRoom(body);
     if (is("GET", /^\/rooms\/(\d+)$/)) return this.room(+p![1]);
     if (is("GET", /^\/rooms\/(\d+)\/layout$/)) return JSON.parse(this.room(+p![1]).layoutJson ?? "{}");
@@ -262,6 +283,22 @@ export class MockBackend {
     }
     if (is("POST", /^\/rooms\/(\d+)\/furniture\/import$/)) return this.importItems(+p![1], body);
     if (is("GET", /^\/rooms\/(\d+)\/furniture\/export$/)) return db.furniture.filter((f) => f.roomId === +p![1]);
+    if (is("POST", /^\/furniture-types$/)) {
+      const code = name(body.code, "code").toUpperCase();
+      if (!/^[A-Z0-9_]{2,40}$/.test(code)) throw bad("类型代码格式不正确");
+      if (db.furnitureTypes.some(t => t.code === code)) throw new HttpError(409,"家具类型已存在");
+      const row = {code, name:name(body.name,"name"), category:name(body.category,"category"),
+        defaultWidth:int(body.defaultWidth,"宽度"), defaultHeight:int(body.defaultHeight,"深度"), deviceType:body.deviceType ?? null};
+      if ([row.defaultWidth,row.defaultHeight].some(n => n < 1 || n > 10000)) throw bad("默认尺寸超出范围");
+      if (body.capabilities) {
+        if (db.deviceTypes[code]) throw new HttpError(409,"设备类型已存在");
+        if (row.deviceType !== code || !Object.keys(body.capabilities).length) throw bad("设备能力无效");
+        db.deviceTypes[code] = structuredClone(body.capabilities);
+      }
+      if (row.deviceType && !db.deviceTypes[row.deviceType]) throw bad("设备类型不存在");
+      db.furnitureTypes.push(row);
+      return row;
+    }
     if (is("GET", /^\/furniture-types$/)) return db.furnitureTypes;
     if (is("POST", /^\/furniture$/)) return this.addItem(body);
     if (is("PUT", /^\/furniture\/(\d+)$/)) return this.updateItem(+p![1], body);
@@ -270,6 +307,14 @@ export class MockBackend {
       if (i < 0) throw new HttpError(404, "家具不存在");
       db.furniture.splice(i, 1);
       return { deleted: true };
+    }
+    if (is("POST", /^\/devices$/)) {
+      const room = this.room(int(body.roomId, "roomId"));
+      const type = name(body.type, "type");
+      if (!db.deviceTypes[type]) throw bad("设备类型不存在");
+      const row = {id: ++db.seq, roomId: room.id, type, name: name(body.name, "name"), online:true, stateJson:JSON.stringify({...typeDefaults(type), ...body.state}), updatedAt:now()};
+      db.devices.push(row);
+      return row;
     }
     if (is("GET", /^\/devices$/)) return q.get("roomId") ? db.devices.filter((d) => d.roomId === Number(q.get("roomId"))) : db.devices;
     if (is("GET", /^\/device-types$/)) return Object.entries(db.deviceTypes).map(([code, caps]) => ({ code, capabilitiesJson: JSON.stringify(caps) }));
@@ -396,6 +441,13 @@ export class MockBackend {
       if (ft.deviceType !== d.type) throw bad("家具类型与设备类型不匹配");
       if (this.db.furniture.some((f) => f.deviceId === deviceId)) throw new HttpError(409, "设备已经关联另一件家具");
       row.deviceId = deviceId;
+    }
+    if (body.createDevice) {
+      if (!ft.deviceType || body.deviceId != null) throw bad("请选择未绑定的设备类型");
+      const type = ft.deviceType;
+      const defaults: Record<string, object> = {AC: {power:false, mode:"AUTO", targetTemperature:26}, LIGHT:{power:false,brightness:50}, CURTAIN:{position:0}};
+      row.deviceId = ++this.db.seq;
+      this.db.devices.push({id:row.deviceId, roomId, type, name:row.name, online:true, stateJson:JSON.stringify({...typeDefaults(type), ...defaults[type]}), updatedAt:now()});
     }
     this.db.furniture.push(row);
     return row;

@@ -6,7 +6,7 @@ import { Undo, Redo, Save, RefreshCw, Download, Upload, UserRound, House } from 
 // 改动：保存 / 打开从 localStorage 改为后端（经 store 的持久化适配器）；去掉价格、币种、AI Suggest；
 //       新增刷新、物品清单导入导出、角色切换、保存状态与连接状态徽标。2D / 3D 切换与撤销重做沿用原实现。
 import { useHouseStore } from '../../../bridge/useHouseStore';
-import { exportItems, reloadHouse, saveHouse, switchRole } from '../../../bridge/persistence';
+import { exportItems, reloadHouse, saveHouse, logout } from '../../../bridge/persistence';
 import { api } from '../../../api/client';
 
 function Badge({ tone, children }) {
@@ -66,15 +66,15 @@ export default function TopBar() {
           >
             <House size={15} color="white" />
           </div>
-          <span style={{ fontWeight: 800, fontSize: '0.98rem', letterSpacing: '-0.01em', color: 'var(--text-primary)' }}>居家温度关怀</span>
-          <span style={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}>平面图 · Home3D</span>
+          <span style={{ fontWeight: 800, fontSize: '0.98rem', letterSpacing: '-0.01em', color: 'var(--text-primary)' }}>居家温度关怀系统</span>
+
         </div>
 
         <div style={{ width: '1px', height: '20px', background: 'var(--border-color)' }} />
 
-        <button className="btn-icon" style={{ gap: 6, fontSize: '0.76rem', fontWeight: 600 }} onClick={switchRole} title="切换账号">
-          <UserRound size={15} />
-          {session ? `${session.displayName}（${session.username}）` : '未登录'} · {elder ? '切换到子女' : '切换到老人'}
+        <span style={{whiteSpace:"nowrap", fontSize:"0.8rem"}}><UserRound size={14} style={{display:"inline"}} /> 当前登录：{session?.username ?? "未登录"}</span>
+        <button className="btn btn-primary" style={{ borderRadius: "var(--radius-full)", gap: 6, fontSize: '0.76rem', fontWeight: 600 }} onClick={logout} disabled={saving} title="退出登录">
+          退出
         </button>
       </div>
 
@@ -108,12 +108,16 @@ export default function TopBar() {
         </button>
         {!elder && (
           <>
-            <button className="btn-icon tooltip-container" data-tooltip="导出物品清单 CSV" onClick={() => exportItems('csv')}>
+            <button className="btn-icon tooltip-container" aria-label="导出物品清单" data-tooltip="导出物品清单" popoverTarget="item-export-formats">
               <Download size={15} />
             </button>
-            <button className="btn-icon tooltip-container" data-tooltip="导出 JSON" onClick={() => exportItems('json')} style={{ fontSize: '0.66rem', fontWeight: 700 }}>
-              JSON
-            </button>
+            <div popover="auto" id="item-export-formats" className="export-formats">
+              <b>选择导出格式</b>
+              {['csv', 'json'].map(format => <button key={format} className="btn" onClick={event => {
+                event.currentTarget.closest('[popover]').hidePopover();
+                exportItems(format);
+              }}>{format.toUpperCase()}</button>)}
+            </div>
             <button className="btn-icon tooltip-container" data-tooltip="导入物品（CSV / JSON）" onClick={() => useHouseStore.getState().set({ importOpen: true })}>
               <Upload size={15} />
             </button>
@@ -124,7 +128,7 @@ export default function TopBar() {
               onClick={() => void saveHouse()}
               disabled={saving}
             >
-              <Save size={13} /> {saving ? '保存中…' : '保存到后端'}
+              <Save size={13} /> {saving ? '保存中…' : '保存'}
             </button>
           </>
         )}

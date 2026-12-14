@@ -1,11 +1,15 @@
 import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
-import { ContactShadows, Grid, OrbitControls } from '@react-three/drei';
+import { ContactShadows, Grid, Line, OrbitControls } from '@react-three/drei';
+import { RotateCcw, ZoomIn, ZoomOut } from 'lucide-react';
 import * as THREE from 'three';
 import { useDesignStore } from '../../store/useDesignStore';
 import { useUIStore } from '../../store/useUIStore';
 // [本组修改·路线B] 设备实时状态 → 3D 效果
-import { useHouseStore } from '../../../bridge/useHouseStore';
+import { checkRoomRect, wallFitsRoom } from '../../../bridge/geometry';
+import { propagateWallMove } from '../../engine/dependencyEngine';
+import { resolveWallEndpoint } from '../../engine/constraintEngine';
+import { useHouseStore, notify } from '../../../bridge/useHouseStore';
 import { deviceVisual, TONE_STYLE } from '../../../bridge/deviceVisual';
 import { WALL_HEIGHT } from '../../../bridge/presets';
 
@@ -167,7 +171,7 @@ function Light3D({ w, vis, tableLamp, mountHeight }) {
   const on = vis.on;
   const level = vis.level;
   const shellColor = vis.online ? '#F8FAFC' : OFFLINE_COLOR;
-  const emissive = on ? '#FFE7A8' : '#000000';
+  const emissive = on ? vis.color : '#000000';
   const emissiveIntensity = on ? 0.6 + 2.6 * level : 0;
   if (tableLamp) {
     return (
@@ -184,7 +188,7 @@ function Light3D({ w, vis, tableLamp, mountHeight }) {
           <cylinderGeometry args={[r * 0.55, r, 0.18, 24, 1, true]} />
           <meshStandardMaterial color={shellColor} emissive={emissive} emissiveIntensity={emissiveIntensity} side={THREE.DoubleSide} transparent opacity={0.92} />
         </mesh>
-        {on && <pointLight position={[0, 0.42, 0]} intensity={1.2 + 5 * level} distance={4} decay={1.3} color="#FFD7A1" />}
+        {on && <pointLight position={[0, 0.42, 0]} intensity={1.2 + 5 * level} distance={4} decay={1.3} color={vis.color} />}
         {on && <LightPool height={mountHeight} level={level * 0.6} />}
       </group>
     );
@@ -203,9 +207,9 @@ function Light3D({ w, vis, tableLamp, mountHeight }) {
         <>
           <mesh position={[0, 0.0, 0]}>
             <sphereGeometry args={[r * 2.4, 24, 16]} />
-            <meshBasicMaterial color="#FDE68A" transparent opacity={0.08 + 0.14 * level} depthWrite={false} blending={THREE.AdditiveBlending} />
+            <meshBasicMaterial color={vis.color} transparent opacity={0.08 + 0.14 * level} depthWrite={false} blending={THREE.AdditiveBlending} />
           </mesh>
-          <pointLight position={[0, -0.15, 0]} intensity={2 + 10 * level} distance={8} decay={1.2} color="#FFD7A1" />
+          <pointLight position={[0, -0.15, 0]} intensity={2 + 10 * level} distance={8} decay={1.2} color={vis.color} />
           <LightPool height={mountHeight} level={level} />
         </>
       )}
@@ -327,9 +331,35 @@ function RoomFloor({ room }) {
 }
 
 /** 加载后把相机对准整屋中心 */
-function CameraRig({ bounds }) {
+function CameraRig({ bounds, zoomAction, setZoomPercent }) {
+  const fitRequest = useUIStore((state) => state.fitRequest);
   const camera = useThree((state) => state.camera);
   const controls = useThree((state) => state.controls);
+  useEffect(() => {
+    if (!controls) return;
+    // 默认相机在 (10,10,10)，观察点在 (3,0,3)。
+    const defaultOffset = new THREE.Vector3(7, 10, 7);
+    const baseDistance = defaultOffset.length();
+    const syncPercent = () => setZoomPercent(Math.round(100 * baseDistance / camera.position.distanceTo(controls.target)));
+    zoomAction.current = (factor) => {
+      if (factor === 1) {
+        controls.target.set(3, 0, 3);
+        camera.position.copy(controls.target).add(defaultOffset);
+      } else {
+        const offset = camera.position.clone().sub(controls.target);
+        offset.setLength(THREE.MathUtils.clamp(offset.length() / factor, controls.minDistance, controls.maxDistance));
+        camera.position.copy(controls.target).add(offset);
+      }
+      controls.update();
+      syncPercent();
+    };
+    syncPercent();
+    controls.addEventListener('change', syncPercent);
+    return () => {
+      controls.removeEventListener('change', syncPercent);
+      zoomAction.current = null;
+    };
+  }, [controls, camera, zoomAction, setZoomPercent]);
   const key = bounds ? `${bounds.cx.toFixed(1)}|${bounds.cz.toFixed(1)}|${bounds.span.toFixed(1)}` : '';
   useEffect(() => {
     if (!bounds) return;
@@ -341,7 +371,7 @@ function CameraRig({ bounds }) {
       camera.lookAt(bounds.cx, 0, bounds.cz);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, controls]);
+  }, [key, controls, fitRequest]);
   return null;
 }
 
@@ -353,22 +383,8 @@ function DraggableObject({ obj, isSelected, onClick, onGrabStart, onDragStart, o
   const dragOffset = useRef(new THREE.Vector3());
   const dragHistoryStarted = useRef(false);
 
-  if (obj.type === 'wall') {
-    const [x1, y1] = obj.start;
-    const [x2, y2] = obj.end;
-    const length = Math.hypot(x2 - x1, y2 - y1) / SCALE;
-    const angle = -Math.atan2(y2 - y1, x2 - x1);
-    const midX = (x1 + x2) / 2 / SCALE;
-    const midZ = (y1 + y2) / 2 / SCALE;
-
-    return (
-      <mesh position={[midX, WALL_HEIGHT / SCALE / 2, midZ]} rotation={[0, angle, 0]} onClick={(event) => { event.stopPropagation(); if (!readOnly) onClick(obj.id); }} castShadow receiveShadow>
-        <boxGeometry args={[length, WALL_HEIGHT / SCALE, (obj.thickness || 12) / SCALE]} />
-        <meshStandardMaterial color={isSelected ? '#7C3AED' : '#E2E8F0'} roughness={0.9} />
-      </mesh>
-    );
-  }
-
+  const wallGrab = useRef(null);
+  const isWall = obj.type === 'wall';
   const width = obj.width || 100;
   const height = obj.height || 100;
   const depth = obj.depth || 80;
@@ -421,14 +437,18 @@ function DraggableObject({ obj, isSelected, onClick, onGrabStart, onDragStart, o
 
   const handlePointerDown = (event) => {
     event.stopPropagation();
+    if (event.button !== 0 || (isWall && readOnly)) return;
     onClick(obj.id);
     if (readOnly) return; // [本组修改] 老人视图只能点选
-    onGrabStart();
+
 
     const pointer = getNormalizedPointer(event);
     const intersection = new THREE.Vector3();
     raycaster.current.setFromCamera(pointer, camera);
-    raycaster.current.ray.intersectPlane(floorPlane.current, intersection);
+    floorPlane.current.constant = isWall ? -event.point.y : 0;
+    if (!raycaster.current.ray.intersectPlane(floorPlane.current, intersection)) return;
+    onGrabStart();
+    if (isWall) wallGrab.current = { start: obj.start, end: obj.end, point: intersection.clone(), dx: 0, dy: 0 };
     dragOffset.current.set(intersection.x - x, 0, intersection.z - z);
 
     dragHistoryStarted.current = false;
@@ -442,7 +462,29 @@ function DraggableObject({ obj, isSelected, onClick, onGrabStart, onDragStart, o
     const pointer = getNormalizedPointer(event);
     const intersection = new THREE.Vector3();
     raycaster.current.setFromCamera(pointer, camera);
-    raycaster.current.ray.intersectPlane(floorPlane.current, intersection);
+    if (!raycaster.current.ray.intersectPlane(floorPlane.current, intersection)) return;
+    if (isWall) {
+      const grab = wallGrab.current;
+      if (!grab) return;
+      const grid = event.altKey ? 10 : 50;
+      const dx = Math.round((intersection.x - grab.point.x) * SCALE / grid) * grid;
+      const dy = Math.round((intersection.z - grab.point.z) * SCALE / grid) * grid;
+      if (dx === grab.dx && dy === grab.dy) return;
+      const move = ([x, y]) => [x + dx, y + dy];
+      const next = { start: move(grab.start), end: move(grab.end) };
+      const objects = useDesignStore.getState().objects;
+      if (!wallFitsRoom(objects, next.start, next.end)) return;
+      const current = objects.find(o => o.id === obj.id);
+      if (!current) return;
+      if (!dragHistoryStarted.current) onDragStart();
+      dragHistoryStarted.current = true;
+      const children = propagateWallMove(obj.id, current, next, objects);
+      onDrag(obj.id, next);
+      for (const child of children) onDrag(child.id, child.updates);
+      grab.dx = dx;
+      grab.dy = dy;
+      return;
+    }
 
     if (!dragHistoryStarted.current) {
       onDragStart();
@@ -461,6 +503,24 @@ function DraggableObject({ obj, isSelected, onClick, onGrabStart, onDragStart, o
     onDragEnd();
     event.currentTarget.releasePointerCapture(event.pointerId);
   };
+
+  if (obj.type === 'wall') {
+    const [x1, y1] = obj.start;
+    const [x2, y2] = obj.end;
+    const length = Math.hypot(x2 - x1, y2 - y1) / SCALE;
+    const angle = -Math.atan2(y2 - y1, x2 - x1);
+    const midX = (x1 + x2) / 2 / SCALE;
+    const midZ = (y1 + y2) / 2 / SCALE;
+
+    return (
+      <mesh position={[midX, WALL_HEIGHT / SCALE / 2, midZ]} rotation={[0, angle, 0]} onPointerDown={handlePointerDown} onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp} onPointerCancel={handlePointerUp}
+        onClick={(event) => { event.stopPropagation(); if (!readOnly) onClick(obj.id); }} castShadow receiveShadow>
+        <boxGeometry args={[length, WALL_HEIGHT / SCALE, (obj.thickness || 12) / SCALE]} />
+        <meshStandardMaterial color={isSelected ? '#7C3AED' : '#E2E8F0'} roughness={0.9} />
+      </mesh>
+    );
+  }
 
   return (
     <group
@@ -508,7 +568,7 @@ function LabelProjector({ labelsRef, elementsRef }) {
   return null;
 }
 
-function SceneContent({ objects, selectedIds, selectObject, clearSelection, updateObject, startDragHistory, viewMode, labelsRef, elementsRef }) {
+function SceneContent({ zoomAction, setZoomPercent, objects, selectedIds, selectObject, clearSelection, updateObject, startDragHistory, viewMode, labelsRef, elementsRef }) {
   const [isDragging, setIsDragging] = useState(false);
   // [本组修改] 设备状态、设备图层、夜景、只读
   const devices = useHouseStore((s) => s.devices);
@@ -528,7 +588,7 @@ function SceneContent({ objects, selectedIds, selectObject, clearSelection, upda
 
   return (
     <>
-      <CameraRig bounds={bounds} />
+      <CameraRig bounds={bounds} zoomAction={zoomAction} setZoomPercent={setZoomPercent} />
       {/* [本组修改] 去掉原来的 <Environment preset="city" />：它要从境外 CDN 下载 HDR 贴图，网络不通时 3D 视图会一直空白；改用纯灯光 */}
       <ambientLight intensity={nightMode ? 0.05 : 0.55} />
       <hemisphereLight args={['#b1e1ff', '#4b3b2a', nightMode ? 0.04 : 0.45]} />
@@ -569,7 +629,7 @@ function SceneContent({ objects, selectedIds, selectObject, clearSelection, upda
               readOnly={readOnly}
               vis={
                 obj.type === 'device'
-                  ? deviceVisual(obj.deviceType, obj.deviceId ? deviceById.get(String(obj.deviceId)) : undefined, samples.find((smp) => smp.roomId === roomAt(obj)?.id))
+                  ? deviceVisual(obj.deviceType, obj.deviceId ? deviceById.get(String(obj.deviceId)) : undefined, samples.find((smp) => smp.roomId === (roomAt(obj)?.roomId ?? roomAt(obj)?.id)))
                   : null
               }
             />
@@ -620,9 +680,105 @@ function SceneContent({ objects, selectedIds, selectObject, clearSelection, upda
   );
 }
 
-export default function Canvas3D() {
+function FloorDropProjection({ projectDrop, scaleBar }) {
+  const { camera, gl } = useThree();
+  useFrame(() => {
+    const bar = scaleBar.current;
+    if (!bar || !projectDrop.current) return;
+    const rect = gl.domElement.getBoundingClientRect();
+    const y = rect.bottom - 35;
+    const a = projectDrop.current(rect.left + 18, y);
+    const b = projectDrop.current(rect.left + 118, y);
+    if (a && b) {
+      const distance = Math.hypot(a.x-b.x, a.y-b.y);
+      if (distance > 0) bar.style.width = `${5000 / distance}px`;
+    }
+  });
+  useEffect(() => {
+    const raycaster = new THREE.Raycaster();
+    const floor = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+    projectDrop.current = (clientX, clientY) => {
+      const rect = gl.domElement.getBoundingClientRect();
+      const pointer = new THREE.Vector2(
+        2 * (clientX - rect.left) / rect.width - 1,
+        1 - 2 * (clientY - rect.top) / rect.height,
+      );
+      raycaster.setFromCamera(pointer, camera);
+      const hit = raycaster.ray.intersectPlane(floor, new THREE.Vector3());
+      return hit && { x: hit.x * SCALE, y: hit.z * SCALE };
+    };
+    return () => { projectDrop.current = null; };
+  }, [camera, gl, projectDrop]);
+  return null;
+}
+
+export default function Canvas3D({ projectDrop }) {
+  const scaleBar = useRef(null);
+  const zoomAction = useRef(null);
+  const [zoomPercent, setZoomPercent] = useState(100);
   const { viewMode, nightMode, showDeviceLayer } = useUIStore();
   const { objects, selectedIds, selectObject, clearSelection, updateObject, _pushHistory } = useDesignStore();
+  const { readOnly, isDrawingRoom, isDrawingWall, isMeasuring, measurePoints, setMeasurePoints } = useUIStore();
+  const tool = readOnly ? null : isDrawingRoom ? 'room' : isDrawingWall ? 'wall' : isMeasuring ? 'measure' : null;
+  const [draft, setDraft] = useState(null);
+  useEffect(() => { setDraft(null); }, [tool]);
+  const floorPoint = (event) => {
+    const hit = projectDrop.current?.(event.clientX, event.clientY);
+    if (!hit) return null;
+    const grid = event.altKey ? 10 : 50;
+    if (tool === 'wall') {
+      const p = resolveWallEndpoint(hit.x, hit.y, objects.filter(o => o.type === 'wall'), null, grid);
+      return [p.x, p.y];
+    }
+    return [Math.round(hit.x / grid) * grid, Math.round(hit.y / grid) * grid];
+  };
+  const startDrawing = (event) => {
+    if (!event.isPrimary || event.button !== 0) return;
+    const end = floorPoint(event);
+    if (!end) return;
+    clearSelection();
+    if (tool === 'measure') {
+      if (draft) {
+        setMeasurePoints([draft.start, end].map(([x, y]) => ({ x, y })));
+        setDraft(null);
+      } else {
+        setMeasurePoints([]);
+        setDraft({ start: end, end });
+      }
+      return;
+    }
+    if (tool === 'wall' && draft) {
+      if (Math.hypot(end[0] - draft.start[0], end[1] - draft.start[1]) <= 5) return;
+      if (wallFitsRoom(objects, draft.start, end)) {
+        useDesignStore.getState().addObject({ type: 'wall', name: '墙体', start: draft.start, end, thickness: 12 });
+      } else notify('墙体两端都要在同一个房间内', 'error');
+      setDraft(null);
+      return;
+    }
+    if (tool === 'room') event.currentTarget.setPointerCapture(event.pointerId);
+    setDraft({ start: end, end });
+  };
+  const finishRoom = (event) => {
+    if (!event.isPrimary || tool !== 'room' || !draft) return;
+    const end = floorPoint(event);
+    setDraft(null);
+    if (!end) return;
+    const [x, y] = draft.start;
+    const rect = { x: Math.min(x, end[0]), y: Math.min(y, end[1]), w: Math.abs(end[0]-x), h: Math.abs(end[1]-y) };
+    if (!rect.w && !rect.h) return;
+    const problem = checkRoomRect(objects, rect);
+    if (problem) notify(problem, 'error');
+    else useHouseStore.getState().set({ roomDraft: rect });
+  };
+  let preview = [];
+  if (tool && draft) {
+    const { start, end } = draft;
+    const corners = tool === 'room' ? [start, [end[0], start[1]], end, [start[0], end[1]], start] : [start, end];
+    preview = corners.map(([x, y]) => [x / SCALE, 0.04, y / SCALE]);
+  }
+  if (tool === 'measure' && !draft) {
+    preview = measurePoints.map(({ x, y }) => [x / SCALE, 0.04, y / SCALE]);
+  }
   // [本组修改] 设备图层标签数据（设备名 + 实际状态、房间名 + 温湿度）
   const devices = useHouseStore((s) => s.devices);
   const samples = useHouseStore((s) => s.samples);
@@ -631,7 +787,7 @@ export default function Canvas3D() {
     const rooms = objects.filter((o) => o.type === 'room');
     const roomOf = (o) => rooms.find((r) => Math.abs((o.x || 0) - r.x) <= r.width / 2 && Math.abs((o.y || 0) - r.y) <= r.height / 2);
     const list = rooms.map((r) => {
-      const smp = samples.find((x) => x.roomId === r.id);
+      const smp = samples.find((x) => x.roomId === (r.roomId ?? r.id));
       return {
         id: `room-${r.id}`,
         kind: 'room',
@@ -643,7 +799,7 @@ export default function Canvas3D() {
     for (const o of objects) {
       if (o.type !== 'device') continue;
       const device = o.deviceId ? devices.find((d) => d.deviceId === String(o.deviceId)) : undefined;
-      const vis = deviceVisual(o.deviceType, device, samples.find((x) => x.roomId === roomOf(o)?.id));
+      const vis = deviceVisual(o.deviceType, device, samples.find((x) => x.roomId === (roomOf(o)?.roomId ?? roomOf(o)?.id)));
       const tableLamp = o.subType === 'light' && /床头|台灯|落地/.test(o.name || '');
       const top = (tableLamp ? 55 + 60 : (o.elevation || 0) + (o.depth || 0)) / SCALE + 0.18;
       list.push({ id: `dev-${o.id}`, kind: 'device', pos: [(o.x || 0) / SCALE, top, (o.y || 0) / SCALE], text: `${o.name}：${vis.label}`, tone: TONE_STYLE[vis.tone], deviceId: o.deviceId || '' });
@@ -657,9 +813,13 @@ export default function Canvas3D() {
   return (
     <div className="absolute inset-0 w-full h-full" data-testid="canvas-3d">
       <Canvas shadows camera={{ position: [10, 10, 10], fov: 45 }}>
+        <FloorDropProjection projectDrop={projectDrop} scaleBar={scaleBar} />
+        {preview.length > 0 && <Line points={preview} color="#a78bfa" lineWidth={3} depthTest={false} renderOrder={1000} />}
         <color attach="background" args={[nightMode ? '#03050A' : '#0B0F1A']} />
         <fog attach="fog" args={[nightMode ? '#03050A' : '#0B0F1A', 40, 90]} />
         <SceneContent
+          zoomAction={zoomAction}
+          setZoomPercent={setZoomPercent}
           objects={objects}
           selectedIds={selectedIds}
           selectObject={selectObject}
@@ -671,6 +831,27 @@ export default function Canvas3D() {
           elementsRef={elementsRef}
         />
       </Canvas>
+      <div className="floor-scale"><span ref={scaleBar} />0.5 m</div>
+      <div className="canvas-zoom-controls" data-testid="zoom-controls">
+        <button className="zoom-ctrl-btn" title="放大" onClick={() => zoomAction.current?.(1.15)}><ZoomIn size={15} /></button>
+        <button className="zoom-ctrl-percent" title="恢复 100%" onClick={() => zoomAction.current?.(1)}>{zoomPercent}%</button>
+        <button className="zoom-ctrl-btn" title="缩小" onClick={() => zoomAction.current?.(1 / 1.15)}><ZoomOut size={15} /></button>
+        <div className="zoom-ctrl-divider" />
+        <button className="zoom-ctrl-btn" title="重置视图" onClick={() => zoomAction.current?.(1)}><RotateCcw size={14} /></button>
+      </div>
+      {tool && <div className="absolute inset-0" style={{ cursor: 'crosshair', touchAction: 'none', zIndex: 2 }}
+        onPointerDown={startDrawing} onPointerUp={finishRoom} onPointerCancel={() => setDraft(null)}
+        onPointerMove={event => {
+          if (!event.isPrimary || !draft) return;
+          const end = floorPoint(event);
+          if (end) setDraft({ ...draft, end });
+        }}
+      />}
+      {tool === 'measure' && <div style={{ position: 'absolute', top: 12, left: 12, zIndex: 3, pointerEvents: 'none', background: '#101827', color: 'white', padding: '6px 10px', borderRadius: 8 }}>
+        {preview.length === 2
+          ? `地面距离 ${Math.hypot(preview[1][0] - preview[0][0], preview[1][2] - preview[0][2]).toFixed(2)} 米`
+          : '依次点击地面上的两点测距'}
+      </div>}
       <div className="h3d-label-layer">
         {labels.map((label) => (
           <div

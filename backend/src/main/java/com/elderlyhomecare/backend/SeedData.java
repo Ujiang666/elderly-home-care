@@ -8,16 +8,18 @@ import org.springframework.stereotype.Component;
 
 @Component
 public class SeedData implements CommandLineRunner {
+    private final CareService service;
     private final Store db;
     private final PasswordEncoder passwordEncoder;
     private final String elderPassword,childPassword,simulatorPassword;
-    public SeedData(Store db,PasswordEncoder passwordEncoder,
+    public SeedData(Store db,CareService service,PasswordEncoder passwordEncoder,
         @Value("${app.auth.elder-password}") String elderPassword,
         @Value("${app.auth.child-password}") String childPassword,
         @Value("${app.auth.simulator-password}") String simulatorPassword){
-        this.db=db;this.passwordEncoder=passwordEncoder;
+        this.service=service;this.db=db;this.passwordEncoder=passwordEncoder;
         this.elderPassword=elderPassword;this.childPassword=childPassword;this.simulatorPassword=simulatorPassword;
     }
+    @org.springframework.transaction.annotation.Transactional
     @Override public void run(String... args){
         for(String requestId:db.commandsWithoutOrder())db.addCommandOrder(requestId);
         long familyId=family();
@@ -42,24 +44,36 @@ public class SeedData implements CommandLineRunner {
             if(db.roomFamilyLinks(roomId)==0)db.addFamilyRoom(familyId,roomId);
             comfort(roomId);
         }
+        addCapability("AC","fanSpeed",Map.of("type","enum","values",List.of("AUTO","LOW","MEDIUM","HIGH"),"writable",true),"AUTO");
+        addCapability("LIGHT","colorTemperature",Map.of("type","number","min",2700,"max",6500,"unit","K","writable",true),4000);
         if(db.roomCount()!=0)return;
         Map<String,Object> bedroom=new HashMap<>(Map.of("name","主卧","width",800,"height",600));db.addRoom(bedroom);
         Map<String,Object> living=new HashMap<>(Map.of("name","客厅","width",1000,"height",700));db.addRoom(living);
         long b=((Number)bedroom.get("id")).longValue(),l=((Number)living.get("id")).longValue();
         db.addFamilyRoom(familyId,b);db.addFamilyRoom(familyId,l);
         comfort(b);comfort(l);
-        add(b,"AC","主卧空调","{\"power\":false,\"targetTemperature\":26,\"mode\":\"AUTO\"}");
-        add(l,"AC","客厅空调","{\"power\":false,\"targetTemperature\":26,\"mode\":\"AUTO\"}");
+        add(b,"AC","主卧空调","{\"power\":false,\"targetTemperature\":26,\"mode\":\"AUTO\",\"fanSpeed\":\"AUTO\"}");
+        add(l,"AC","客厅空调","{\"power\":false,\"targetTemperature\":26,\"mode\":\"AUTO\",\"fanSpeed\":\"AUTO\"}");
         add(b,"SENSOR","主卧温湿度传感器","{}");add(l,"SENSOR","客厅温湿度传感器","{}");
-        add(b,"LIGHT","主卧顶灯","{\"power\":false,\"brightness\":50}");
-        add(l,"LIGHT","客厅顶灯","{\"power\":false,\"brightness\":50}");
-        add(b,"LIGHT","床头灯","{\"power\":false,\"brightness\":30}");
-        add(l,"LIGHT","走廊灯","{\"power\":false,\"brightness\":50}");
-        add(l,"LIGHT","餐厅灯","{\"power\":false,\"brightness\":50}");
+        add(b,"LIGHT","主卧顶灯","{\"power\":false,\"brightness\":50,\"colorTemperature\":4000}");
+        add(l,"LIGHT","客厅顶灯","{\"power\":false,\"brightness\":50,\"colorTemperature\":4000}");
+        add(b,"LIGHT","床头灯","{\"power\":false,\"brightness\":30,\"colorTemperature\":4000}");
+        add(l,"LIGHT","走廊灯","{\"power\":false,\"brightness\":50,\"colorTemperature\":4000}");
+        add(l,"LIGHT","餐厅灯","{\"power\":false,\"brightness\":50,\"colorTemperature\":4000}");
         add(b,"CURTAIN","主卧窗帘","{\"position\":0}");
         add(l,"CURTAIN","客厅窗帘","{\"position\":0}");
         add(l,"CURTAIN","阳台窗帘","{\"position\":0}");
-        add(l,"LIGHT","厨房灯","{\"power\":false,\"brightness\":50}");
+        add(l,"LIGHT","厨房灯","{\"power\":false,\"brightness\":50,\"colorTemperature\":4000}");
+    }
+    private void addCapability(String type,String key,Map<String,Object> descriptor,Object initial) {
+        var caps=service.decode(String.valueOf(service.field(db.deviceType(type),"CAPABILITIES_JSON")));
+        if(caps.putIfAbsent(key,descriptor)==null) db.updateCaps(type,service.encode(caps));
+        for(var device:db.devices()){
+            if(!type.equals(service.field(device,"TYPE")))continue;
+            var state=service.decode(String.valueOf(service.field(device,"STATE_JSON")));
+            if(state.putIfAbsent(key,initial)==null)
+                db.setState(((Number)service.field(device,"ID")).longValue(),service.encode(state));
+        }
     }
     private void add(long room,String type,String name,String state){
         Map<String,Object> row=new HashMap<>();row.put("roomId",room);row.put("type",type);row.put("name",name);row.put("online",true);row.put("stateJson",state);db.addDevice(row);

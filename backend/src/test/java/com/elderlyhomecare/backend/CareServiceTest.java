@@ -36,6 +36,58 @@ class CareServiceTest {
         assertThrows(ApiException.class,()->service.report(requestId,Map.of("status","SUCCESS","actualValue",25,"attempt",1)));
     }
 
+    @Test void fanSpeedAndColorTemperatureRequireValidValuesAndSuccessfulReports() {
+        verifyNewCapability("AC","fanSpeed","HIGH","TURBO");
+        verifyNewCapability("LIGHT","colorTemperature",5200,8000);
+    }
+
+    private void verifyNewCapability(String type,String key,Object value,Object invalid) {
+        var device=db.devices().stream().filter(d->type.equals(service.field(d,"TYPE"))).findFirst().orElseThrow();
+        long id=((Number)service.field(device,"ID")).longValue();
+        assertThrows(IllegalArgumentException.class,()->service.submit(id,Map.of("capability",key,"value",invalid)));
+        var command=service.submit(id,Map.of("capability",key,"value",value));
+        String requestId=String.valueOf(service.field(command,"REQUEST_ID"));
+        service.claim(requestId);
+        service.report(requestId,Map.of("status","SUCCESS","actualValue",value,"attempt",1));
+        assertEquals(value,service.decode(String.valueOf(service.field(db.device(id),"STATE_JSON"))).get(key));
+    }
+
+    @Test void registersDeviceTemplateAndCapabilitiesTogether() {
+        var caps=Map.of("power",Map.of("type","boolean","writable",true));
+        var body=Map.<String,Object>of("code","FAN","name","风扇","category","设备",
+            "defaultWidth",40,"defaultHeight",30,"deviceType","FAN","capabilities",caps);
+        service.addFurnitureType(body);
+        assertEquals("FAN",service.field(db.furnitureType("FAN"),"DEVICE_TYPE"));
+        assertNotNull(db.deviceType("FAN"));
+        assertThrows(ApiException.class,()->service.addFurnitureType(body));
+    }
+
+    @Test void newAirConditionerHasIndependentStateAndFurnitureLink() {
+        var existing = db.devices().stream().filter(d -> "AC".equals(service.field(d,"TYPE"))).findFirst().orElseThrow();
+        long room = service.number(service.field(existing,"ROOM_ID"),"roomId");
+        var item = service.addItem(Map.of("type","AC","name","第二台空调","roomId",room,"x",10,"y",20,"createDevice",true));
+        long id = service.number(service.field(item,"DEVICE_ID"),"deviceId");
+        assertEquals(14, db.devices().size());
+        assertEquals(1, db.deviceLinks(id));
+        String request = String.valueOf(service.field(service.submit(id,Map.of("capability","power","value",true)),"REQUEST_ID"));
+        service.claim(request);
+        service.report(request,Map.of("status","SUCCESS","actualValue",true,"attempt",1));
+        assertEquals(true, service.decode(String.valueOf(service.field(db.device(id),"STATE_JSON"))).get("power"));
+        long oldId = service.number(service.field(existing,"ID"),"id");
+        assertEquals(service.field(existing,"STATE_JSON"),service.field(db.device(oldId),"STATE_JSON"));
+    }
+
+    @Test void deletesOnlyEmptyRooms() {
+        var room = service.addRoom(Map.of("name","测试空房间","width",400,"height",300));
+        long id = service.number(service.field(room,"ID"),"id");
+        service.deleteRoom(id);
+        assertNull(db.room(id));
+        assertThrows(ApiException.class, () -> service.deleteRoom(id));
+        long occupied = service.number(service.field(db.devices().get(0),"ROOM_ID"),"roomId");
+        assertThrows(ApiException.class, () -> service.deleteRoom(occupied));
+        assertNotNull(db.room(occupied));
+    }
+
     @Test void samplesStayInTheirOwnRooms() {
         var sensors=db.devices().stream().filter(d->"SENSOR".equals(service.field(d,"TYPE"))).toList();
         assertEquals(2,sensors.size());
