@@ -41,8 +41,7 @@ export const getPersistenceAdapter = () => persistence;
 // structuredClone is preferred (faster, preserves more types than JSON round-trip);
 // JSON fallback covers older environments.
 // NOTE: because every mutation in this store is immutable, snapshots could share
-// references instead of cloning — see docs/adr/ADR-002-snapshot-history.md for
-// why we still clone defensively.
+// references instead of cloning, but we clone defensively to keep history isolated.
 const cloneObjects = (objects) =>
   typeof structuredClone === 'function'
     ? structuredClone(objects)

@@ -1,6 +1,6 @@
 # 前端（吴依鸣 · D 模块，E 模块入口）
 
-React 19 + Vite 7。平面图编辑器为 **fork 改造的 Home3D**（课程设计指导书 4.3 路线 B）：2D 平面图与 3D 视图读同一份设计数据，store 的持久化出口接入本组后端；three.js + @react-three/fiber 渲染 3D，Zustand 管理状态。本组原有代码为 TypeScript，fork 来的 Home3D 为 JavaScript（`tsconfig` 开启 `allowJs`）。改造说明见 `docs/11-路线B-Fork改造Home3D实现3D平面图.md`，来源与改动清单见 `src/home3d/README.md`。
+React 19 + Vite 7。平面图编辑器为 **fork 改造的 Home3D**（课程设计指导书 4.3 路线 B）：2D 平面图与 3D 视图读同一份设计数据，store 的持久化出口接入本组后端；three.js + @react-three/fiber 渲染 3D，Zustand 管理状态。本组原有代码为 TypeScript，fork 来的 Home3D 为 JavaScript（`tsconfig` 开启 `allowJs`）。来源与改动清单见 `src/home3d/README.md`。
 
 ## 启动
 
@@ -70,7 +70,7 @@ src/
 
 ## 与后端的约定
 
-见 `docs/05-接口契约.md`。最关键的四条：
+前后端接口实现中的关键约定：
 
 1. 1 个画布单位 = 1 cm；前端家具 `x/y` 是整屋坐标的**中心点**，后端是房间内**左上角**，换算在 `api/adapter.ts`。
 2. 房间在整屋中的位置 `origin`、布局版本 `layoutVersion`、门窗 `doors / windows` 存在各房间的 `layout_json` 里。

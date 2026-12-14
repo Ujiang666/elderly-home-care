@@ -5,8 +5,7 @@
 | 来源仓库 | https://github.com/lohith9/Home_View （课程设计指导书第四章指定的 Home3D 仓库） |
 | 版本 | commit `392bb92cbb5cf13a673795193aadb5e9c62b5bfe`（2026-07-12），取 `frontend/src/` 下的 engine、store、pages、components 与 `index.css` |
 | 依据 | 指导书 4.3 路线 B（推荐）：“克隆源码到本组工程，改造其 store 与后端对接” |
-| 许可证 | 该仓库未附 LICENSE 文件；本组按指导书指定的路线 B 使用，在本文件、`docs/11`、《概要设计说明书》7.2 与致谢中注明来源与改动 |
-| 说明文档 | `docs/11-路线B-Fork改造Home3D实现3D平面图.md` |
+| 许可证 | 该仓库未附 LICENSE 文件；本组按指导书指定的路线 B 使用，在本文件注明来源与改动 |
 
 凡本组修改过的位置，代码里都标了 `[本组修改]` 或 `[本组修改·路线B]` 注释。
 

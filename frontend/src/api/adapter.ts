@@ -1,5 +1,5 @@
 // 前端整屋模型 ⇄ 后端按房间存储模型 的换算（纯函数，无网络）。
-// 规则写在 docs/05-接口契约.md 第 3 节，改这里时同步改文档。
+// 坐标与布局规则在此模块中实现；修改时须与后端接口保持一致。
 import { CAPABILITY_LABELS, ENUM_LABELS, categoryOf } from "../data/catalog";
 import type { CapabilitySpec, Device, FurnitureItem, FurnitureType, Layout, Opening, OpeningKind, Room, RoomSample, Wall } from "../types";
 
