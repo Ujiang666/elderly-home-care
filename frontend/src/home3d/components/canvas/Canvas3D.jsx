@@ -470,6 +470,11 @@ function DraggableObject({ obj, isSelected, onClick, onGrabStart, onDragStart, o
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
+      onClick={(event) => {
+        // [本组修改] 点选物体后阻止点击继续穿透到地面，否则松手时会清空选中状态。
+        event.stopPropagation();
+        onClick(obj.id);
+      }}
     >
       {getModel()}
       {isSelected && (
