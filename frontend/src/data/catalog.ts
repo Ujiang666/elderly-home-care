@@ -25,6 +25,7 @@ export function categoryOf(deviceType: string | null | undefined, backendCategor
 }
 
 export const CAPABILITY_LABELS: Record<string, string> = {
+  fanSpeed: "风速", colorTemperature: "色温",
   power: "开关",
   brightness: "亮度",
   targetTemperature: "目标温度",
@@ -35,6 +36,7 @@ export const CAPABILITY_LABELS: Record<string, string> = {
 };
 
 export const ENUM_LABELS: Record<string, string> = {
+  LOW: "低速", MEDIUM: "中速", HIGH: "高速",
   COOL: "制冷",
   HEAT: "制热",
   AUTO: "自动",

@@ -147,7 +147,8 @@ export const useDesignStore = create((set, get) => ({
 
   duplicateSelected: () => {
     const { objects, selectedIds } = get();
-    if (selectedIds.length === 0) return;
+    const copyable = objects.filter(obj => selectedIds.includes(obj.id) && !obj.locked && obj.type !== "room" && obj.type !== "device");
+    if (!copyable.length) return;
 
     get().beginGesture();
 
@@ -155,9 +156,7 @@ export const useDesignStore = create((set, get) => ({
     const newObjects = [];
     let zIndex = nextZIndex(objects);
 
-    for (const id of selectedIds) {
-      const obj = objects.find((entry) => entry.id === id);
-      if (!obj || obj.locked || obj.type === 'room') continue;
+    for (const obj of copyable) {
 
       const cloneId = newId();
       const clone = {

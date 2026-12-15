@@ -18,6 +18,7 @@ export type DesignType = "room" | "wall" | "door" | "window" | "furniture" | "de
 export interface DesignObject {
   id: string;
   type: DesignType;
+  roomId?: string;
   name?: string;
   zIndex?: number;
   x?: number;
@@ -109,8 +110,8 @@ export function layoutToObjects(layout: Layout, types: FurnitureType[]): DesignO
   const typeById = new Map(types.map((t) => [t.typeId, t]));
   const objs: DesignObject[] = [];
   layout.rooms.forEach((r, i) =>
-    // 已保存的房间 locked：后端没有删除房间的接口，编辑器里也不允许删除 / 拖动
-    objs.push({ id: r.id, type: "room", name: r.name, x: r.x + r.w / 2, y: r.y + r.h / 2, width: r.w, height: r.h, color: ROOM_COLORS[i % ROOM_COLORS.length], zIndex: -1000 + i, locked: true }),
+    // 房间和家具的数据库编号可能相同，画布使用独立的房间标识。
+    objs.push({ id: `room:${r.id}`, roomId: r.id, type: "room", name: r.name, x: r.x + r.w / 2, y: r.y + r.h / 2, width: r.w, height: r.h, color: ROOM_COLORS[i % ROOM_COLORS.length], zIndex: -1000 + i, locked: true }),
   );
   let z = 0;
   for (const w of layout.walls) objs.push({ id: w.id, type: "wall", name: "墙体", start: [w.x1, w.y1], end: [w.x2, w.y2], thickness: w.thickness, zIndex: z++ });
@@ -126,7 +127,7 @@ export function roomsOf(objects: DesignObject[]): Room[] {
     .map((o) => {
       const w = Math.round(n(o.width, 100));
       const h = Math.round(n(o.height, 100));
-      return { id: o.id, name: o.name ?? "房间", x: Math.round(n(o.x) - w / 2), y: Math.round(n(o.y) - h / 2), w, h };
+      return { id: o.roomId ?? o.id, name: o.name ?? "房间", x: Math.round(n(o.x) - w / 2), y: Math.round(n(o.y) - h / 2), w, h };
     });
 }
 

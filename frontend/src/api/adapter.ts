@@ -115,7 +115,7 @@ export function toCapabilities(capabilitiesJson: string): CapabilitySpec[] {
     const options: string[] | undefined = Array.isArray(c.values) ? c.values.map(String) : undefined;
     return {
       key,
-      label: CAPABILITY_LABELS[key] ?? key,
+      label: c.label ?? CAPABILITY_LABELS[key] ?? key,
       dataType,
       min: typeof c.min === "number" ? c.min : undefined,
       max: typeof c.max === "number" ? c.max : undefined,
@@ -300,12 +300,13 @@ export interface LayoutProblem {
  * 保存前校验（需求规格 UC-F3 E3/E4）：家具超出房间轮廓、坐标为负或超出画布都拒绝保存。
  * 另外检查后端约束：墙体必须落在某个房间内；设备不能离开它所在的房间。
  */
-export function validateLayout(layout: Layout, devices: Device[]): LayoutProblem[] {
+export function validateLayout(layout: Layout, devices: Device[], types: FurnitureType[] = []): LayoutProblem[] {
   const problems: LayoutProblem[] = [];
+  const canvasLeft = Math.min(0, ...layout.rooms.map(room => room.x));
+  const canvasTop = Math.min(0, ...layout.rooms.map(room => room.y));
   const roomById = new Map(layout.rooms.map((r) => [r.id, r]));
   for (let i = 0; i < layout.rooms.length; i++) {
     const a = layout.rooms[i];
-    if (a.x < 0 || a.y < 0) problems.push({ target: a.name, message: "房间坐标为负" });
     for (let j = i + 1; j < layout.rooms.length; j++) {
       const b = layout.rooms[j];
       if (a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h)
@@ -324,8 +325,8 @@ export function validateLayout(layout: Layout, devices: Device[]): LayoutProblem
       continue;
     }
     const b = rotatedBounds(f);
-    if (b.left < 0 || b.top < 0 || b.right > layout.canvas.width || b.bottom > layout.canvas.height) {
-      problems.push({ target: label, message: "坐标为负或超出画布" });
+    if (b.left < canvasLeft || b.top < canvasTop || b.right > layout.canvas.width || b.bottom > layout.canvas.height) {
+      problems.push({ target: label, message: "超出画布范围" });
       continue;
     }
     const eps = 0.5;
@@ -337,8 +338,11 @@ export function validateLayout(layout: Layout, devices: Device[]): LayoutProblem
     if (f.x - f.w / 2 < room.x - eps || f.y - f.h / 2 < room.y - eps || f.x + f.w / 2 > room.x + room.w + eps || f.y + f.h / 2 > room.y + room.h + eps) {
       problems.push({ target: label, message: `贴墙放置且旋转后，未旋转时的外框超出「${room.name}」，后端会拒绝；请离墙稍远` });
     }
+    const expectedType = types.find(t => t.typeId === f.typeId)?.deviceType;
+    if (expectedType && !f.deviceId) problems.push({ target: label, message: "请先关联模拟设备" });
     if (f.deviceId) {
       const d = devices.find((x) => x.deviceId === f.deviceId);
+      if (!d || (expectedType && d.typeId !== expectedType)) problems.push({target: label, message: "请选择同类型的有效模拟设备"});
       if (d && d.roomId !== f.roomId) problems.push({ target: label, message: `关联设备属于「${roomById.get(d.roomId)?.name ?? d.roomId}」，不能移到其他房间` });
     }
   }

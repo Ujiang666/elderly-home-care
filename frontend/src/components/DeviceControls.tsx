@@ -1,3 +1,5 @@
+import DeviceHistory from "./DeviceHistory";
+import { useHouseStore } from "../bridge/useHouseStore";
 // 设备控制区：按后端能力定义（capabilities_json）自动生成控件。
 // 路线 B 后嵌在 Home3D 的属性面板里（2D 或 3D 中点选设备都会显示）；原 Inspector 的控制部分搬到这里。
 import { useEffect, useState } from "react";
@@ -58,6 +60,11 @@ interface Props {
 }
 
 export default function DeviceControls(p: Props) {
+  const sample = useHouseStore(s => s.samples.find(row => row.roomId === p.device?.roomId));
+  const reading = (key: string) => {
+    if (p.device?.typeId === "SENSOR" && (key === "temperature" || key === "humidity")) return sample?.[key] ?? p.device.state[key];
+    return p.device?.state[key];
+  };
   const caps = p.type?.capabilities ?? [];
   const writable = caps.filter((c) => c.writable);
   const readonlyCaps = caps.filter((c) => !c.writable);
@@ -100,7 +107,7 @@ export default function DeviceControls(p: Props) {
         if (c.dataType === "bool") {
           control = (
             <button className={cur ? "active" : ""} disabled={!canControl} onClick={() => send(c.key, !cur)}>
-              {cur ? "开（点击关闭）" : "关（点击打开）"}
+              {cur ? "开" : "关"}
             </button>
           );
         } else if (c.dataType === "enum" && c.options) {
@@ -125,18 +132,16 @@ export default function DeviceControls(p: Props) {
         );
       })}
 
-      {readonlyCaps.length > 0 && <div className="readonly">该设备只上报读数，不提供写入按钮；房间读数见“温度关怀”。</div>}
       {readonlyCaps.map((c) => (
         <div className="cap-row" key={c.key}>
           <span>{c.label}</span>
           <span className="val">
-            {fmtValue(p.device?.state[c.key], c)}
-            {p.device?.state[c.key] !== undefined ? c.unit ?? "" : ""}
+            {fmtValue(reading(c.key), c)}
+            {reading(c.key) !== undefined ? c.unit ?? "" : ""}
           </span>
-          <span className="badge">只读</span>
         </div>
       ))}
-      <p className="hint">显示的是模拟器回报的实际状态；命令未成功时不会改变显示值。2D 设备图层与 3D 效果同步刷新。</p>
+      {p.device && caps.length > 0 && <DeviceHistory key={p.device.deviceId} device={p.device} caps={caps} />}
     </div>
   );
 }

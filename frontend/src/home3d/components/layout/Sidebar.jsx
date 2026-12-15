@@ -37,13 +37,11 @@ const typeToItem = (t) => {
   };
 };
 
-export default function Sidebar() {
+export default function Sidebar({ onNewType }) {
   const {
     activeTab,
     setActiveTab,
     beginPaletteDrag,
-    viewMode,
-    setViewMode,
     isDrawingWall,
     toggleWallDrawing,
     isDrawingRoom,
@@ -71,14 +69,35 @@ export default function Sidebar() {
 
   const handleMouseDown = (event, item) => {
     event.preventDefault();
-    if (viewMode !== '2D') setViewMode('2D');
+    if (item.type === "device" && !freeCount(item.deviceType)) return;
     beginPaletteDrag({ ...item, offsetX: event.clientX, offsetY: event.clientY });
   };
 
-  const allItems = catalogItems[activeTab] || [];
-  const currentItems = searchQuery
-    ? allItems.filter((item) => `${item.name}${item.typeId || ''}`.toLowerCase().includes(searchQuery.toLowerCase()))
-    : allItems;
+  const query = searchQuery.trim().toLowerCase();
+  const currentItems = query
+    ? Object.values(catalogItems).flat().filter(item =>
+        [item.name, item.typeId, item.category].some(text => text?.toLowerCase().includes(query)))
+    : catalogItems[activeTab] || [];
+  const visibleTools = [
+                {
+                  key: 'room',
+                  active: isDrawingRoom,
+                  icon: LayoutGrid,
+                  title: isDrawingRoom ? '正在画房间' : '画房间',
+                  hint: isDrawingRoom ? '在画布上按下并拖出矩形；再点这里退出' : '拖出矩形，自动生成四面外墙；房间名称不能重复',
+                  onClick: toggleRoomDrawing,
+                  testId: 'room-tool-toggle',
+                },
+                {
+                  key: 'wall',
+                  active: isDrawingWall,
+                  icon: Square,
+                  title: isDrawingWall ? '正在画墙' : '画墙',
+                  hint: isDrawingWall ? '点击起点、再点击终点；再点这里退出' : '墙的两端必须在同一个房间内',
+                  onClick: toggleWallDrawing,
+                  testId: 'wall-tool-toggle',
+                },
+              ].filter(tool => query ? tool.title.includes(query) : activeTab === "structure");
 
   return (
     <div className="sidebar">
@@ -95,10 +114,14 @@ export default function Sidebar() {
             textTransform: 'uppercase',
             letterSpacing: '0.1em',
             color: 'var(--text-muted)',
-            marginBottom: '10px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            marginBottom: '16px',
           }}
         >
-          家具库 · 拖到平面图上
+          家具库 · 拖到房间内
+          <button className="btn btn-primary" style={{ fontSize: 12, padding: "5px 12px", borderRadius: "var(--radius-full)" }} onClick={onNewType}>新增类型</button>
         </div>
 
         <div style={{ position: 'relative' }}>
@@ -114,7 +137,7 @@ export default function Sidebar() {
           />
           <input
             type="text"
-            placeholder="搜索类型…"
+            placeholder="搜索房间、墙、家具或设备"
             value={searchQuery}
             onChange={(event) => setSearchQuery(event.target.value)}
             style={{
@@ -213,28 +236,9 @@ export default function Sidebar() {
             gap: '6px',
           }}
         >
-          {activeTab === 'structure' && (
+          {visibleTools.length > 0 && (
             <>
-              {[
-                {
-                  key: 'room',
-                  active: isDrawingRoom,
-                  icon: LayoutGrid,
-                  title: isDrawingRoom ? '正在画房间' : '画房间',
-                  hint: isDrawingRoom ? '在画布上按下并拖出矩形；再点这里退出' : '拖出矩形，自动生成四面外墙；房间名后端要求唯一',
-                  onClick: toggleRoomDrawing,
-                  testId: 'room-tool-toggle',
-                },
-                {
-                  key: 'wall',
-                  active: isDrawingWall,
-                  icon: Square,
-                  title: isDrawingWall ? '正在画墙' : '画墙',
-                  hint: isDrawingWall ? '点击起点、再点击终点；再点这里退出' : '墙的两端必须在同一个房间内（后端按房间保存）',
-                  onClick: toggleWallDrawing,
-                  testId: 'wall-tool-toggle',
-                },
-              ].map((tool) => {
+              {visibleTools.map((tool) => {
                 const Icon = tool.icon;
                 return (
                   <div
@@ -242,7 +246,6 @@ export default function Sidebar() {
                     className="drag-item select-none"
                     data-testid={tool.testId}
                     onClick={() => {
-                      if (viewMode !== '2D') setViewMode('2D');
                       tool.onClick();
                       setIsMeasuring(false);
                     }}
@@ -273,7 +276,7 @@ export default function Sidebar() {
                 );
               })}
               <div style={{ fontSize: '0.68rem', color: 'var(--text-secondary)', lineHeight: 1.6, padding: '4px 2px' }}>
-                主网格 0.5 m，拖动时按住 Alt 切换 10 cm；墙端点 15 cm 内自动吸附。已保存的房间不能删除（后端没有删除房间的接口）。
+                墙端吸附距离　15 cm
               </div>
             </>
           )}
@@ -284,7 +287,8 @@ export default function Sidebar() {
               className="drag-item select-none animate-fade-in"
               data-testid={`catalog-item-${String(item.typeId || item.key).toLowerCase()}`}
               title={item.caps ? `能力：${item.caps}` : undefined}
-              style={{ animationDelay: `${index * 30}ms`, flexDirection: 'row', alignItems: 'center', gap: '10px', padding: '8px 10px' }}
+              aria-disabled={item.type === "device" && !freeCount(item.deviceType)}
+              style={{ cursor: item.type === "device" && !freeCount(item.deviceType) ? "not-allowed" : "grab", animationDelay: `${index * 30}ms`, flexDirection: 'row', alignItems: 'center', gap: '10px', padding: '8px 10px' }}
               onMouseDown={(event) => {
                 event.stopPropagation();
                 handleMouseDown(event, item);
@@ -313,21 +317,21 @@ export default function Sidebar() {
               <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0, pointerEvents: 'none', alignItems: 'flex-start' }}>
                 <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-primary)' }}>
                   {item.name}
-                  {item.typeId && <span style={{ color: 'var(--text-secondary)', fontWeight: 500, marginLeft: 4, fontSize: '0.68rem' }}>{item.typeId}</span>}
+
                 </span>
                 <span style={{ fontSize: '0.68rem', color: 'var(--text-secondary)' }}>
                   {item.width}×{item.height} cm{item.depth ? ` · 高 ${item.depth} cm` : ''}
                 </span>
                 {item.type === 'device' && (
                   <span style={{ fontSize: '0.66rem', color: freeCount(item.deviceType) > 0 ? '#34D399' : '#F59E0B' }}>
-                    {freeCount(item.deviceType) > 0 ? `还有 ${freeCount(item.deviceType)} 台未布放，落到房间里自动关联` : '设备都已布放（放下后不能控制）'}
+                    {freeCount(item.deviceType) > 0 ? `还有 ${freeCount(item.deviceType)} 台未布放，落到房间里自动关联` : '已全部布放，请先在物品清单新增设备'}
                   </span>
                 )}
               </div>
             </div>
           ))}
 
-          {currentItems.length === 0 && activeTab !== 'structure' && (
+          {currentItems.length === 0 && visibleTools.length === 0 && (
             <div
               style={{
                 textAlign: 'center',

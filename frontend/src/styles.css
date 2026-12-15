@@ -414,3 +414,33 @@ body,
   padding: 6px 14px;
   border-radius: 8px;
 }
+
+.password-field { position: relative; }
+.password-field input { width: 100%; padding-right: 42px; }
+.password-field .btn-icon { position: absolute; right: 5px; inset-block: 0; margin-block: auto; height: 30px; transform: none; }
+.room-properties h3 { margin-bottom: 16px; }
+.item-panel > .primary { margin-bottom: 14px; }
+.floor-scale { position: absolute; bottom: 18px; left: 18px; z-index: 5; pointer-events: none; padding: 4px 8px; border-radius: 4px; color: white; background: #111827dd; font-size: 11px; text-align: center; }
+.floor-scale span { display: block; border: solid currentColor; border-width: 0 1px 2px; height: 5px; }
+
+.ehc .password-field .btn-icon { background: transparent; border: 0; box-shadow: none; }
+.ehc .password-field .btn-icon:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
+
+.ehc .item-create { padding: 12px; margin-bottom: 18px; border: 1px solid var(--border-color); border-radius: 10px; }
+.item-create .full-row { grid-column: 1 / -1; }
+.item-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.item-panel td small { white-space: nowrap; }
+
+.item-device-state { position: relative; color: #4ade80; cursor: help; text-decoration: underline dotted; text-underline-offset: 3px; }
+.item-device-state[data-online="false"] { color: #f87171; }
+.item-device-state [role="tooltip"] { display: none; position: absolute; right: 0; bottom: 100%; z-index: 4; white-space: nowrap; padding: 5px 9px; border-radius: 6px; background: #101827; color: #f1f5f9; border: 1px solid #475569; }
+.item-device-state:hover [role="tooltip"], .item-device-state:focus [role="tooltip"] { display: block; }
+
+.history-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 14px; flex-wrap: wrap; }
+.history-heading b { white-space: nowrap; flex: none; }
+.ehc .history-heading select { width: 9em; max-width: 100%; }
+
+.export-formats:popover-open { display: grid; gap: 8px; position: fixed; inset: 52px 5rem auto auto; margin: 0; padding: 12px; color: #eee; background: #182135; border: 1px solid #43506a; border-radius: 10px; }
+.export-formats > b { font-size: 13px; font-weight: 600; line-height: 1.4; }
+.export-formats .btn { font-size: 12px; font-weight: 500; padding: 5px 14px; background: #29324a; color: inherit; justify-content: center; }
+.template-form { display:grid; gap:12px; max-height:72vh; overflow:auto; } .template-form label { display:grid; gap:4px; } .template-form fieldset { display:grid; gap:8px; border:1px solid var(--border-color); border-radius:8px; min-width:0; padding:10px; }

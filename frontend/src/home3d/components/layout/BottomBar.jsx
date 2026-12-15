@@ -7,8 +7,8 @@ import { Ruler, RotateCcw, Radio, Moon, Sun } from 'lucide-react';
 export default function BottomBar() {
   const {
     isMeasuring, setIsMeasuring, setMeasurePoints,
-    setPan, setZoom, requestFit,
-    viewMode, readOnly,
+    requestFit,
+    readOnly,
     showDeviceLayer, toggleDeviceLayer,
     nightMode, toggleNightMode,
   } = useUIStore();
@@ -20,13 +20,7 @@ export default function BottomBar() {
     setIsMeasuring(!isMeasuring);
   };
 
-  const handleResetView = () => {
-    if (viewMode === '2D') requestFit();
-    else {
-      setPan({ x: 0, y: 0 });
-      setZoom(1);
-    }
-  };
+
 
   return (
     <div className="bottom-bar glass">
@@ -41,11 +35,11 @@ export default function BottomBar() {
 
       <div className="bottom-divider" />
 
-      <button className={`bottom-btn ${nightMode ? 'active-primary' : ''}`} onClick={toggleNightMode} data-testid="toggle-night" title="3D 视图调暗环境光，便于观察灯光">
+      <button className={`bottom-btn ${nightMode ? 'active-primary' : ''}`} onClick={toggleNightMode} data-testid="toggle-night" title="切换日景与夜景">
         {nightMode ? <Moon size={16} /> : <Sun size={16} />} {nightMode ? '夜景' : '日景'}
       </button>
 
-      {viewMode === '2D' && !readOnly && (
+      {!readOnly && (
         <>
           <div className="bottom-divider" />
           <button className={`bottom-btn ${isMeasuring ? 'active-primary' : ''}`} onClick={handleMeasureToggle} data-tooltip="测量两点距离">
@@ -56,8 +50,8 @@ export default function BottomBar() {
 
       <div className="bottom-divider" />
 
-      <button className="bottom-btn" onClick={handleResetView}>
-        <RotateCcw size={16} /> {viewMode === '2D' ? '适配视图' : '重置视图'}
+      <button className="bottom-btn" onClick={requestFit} data-testid="fit-view-btn">
+        <RotateCcw size={16} /> 适配视图
       </button>
     </div>
   );

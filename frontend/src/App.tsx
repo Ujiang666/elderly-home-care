@@ -3,10 +3,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api/client";
 import { objectsToLayout, roomsOf, type DesignObject } from "./bridge/designAdapter";
-import { addImportedItems, errText, installBackendPersistence, loadHouse, login, sendCommand, startPolling } from "./bridge/persistence";
+import { addImportedItems, errText, installBackendPersistence, enterSession, loadHouse, login, sendCommand, startPolling } from "./bridge/persistence";
 import { ROOM_COLORS } from "./bridge/presets";
 import { notify, useHouseStore } from "./bridge/useHouseStore";
 import { ImportDialog, LoginDialog, ProblemsDialog, RoomNameDialog } from "./components/Dialogs";
+import TypeDialog from "./components/TypeDialog";
 import ItemList from "./components/ItemList";
 import TemperatureCare from "./components/TemperatureCare";
 import PropertiesPanel from "./home3d/components/layout/PropertiesPanel";
@@ -51,7 +52,7 @@ function RightPanel() {
       ]
     : [
         { key: "inspect", label: "属性 / 控制" },
-        { key: "list", label: `物品清单（${layout.furniture.length}）` },
+        { key: "list", label: "物品清单" },
         { key: "care", label: "温度关怀" },
       ];
 
@@ -68,6 +69,7 @@ function RightPanel() {
       {tab === "list" && !elder && (
         <div className="right-scroll ehc">
           <ItemList
+            samples={samples}
             layout={layout}
             types={types}
             devices={devices}
@@ -112,6 +114,8 @@ export default function App() {
   const objects = useDesignStore((s: Store) => s.objects);
   const selectedIds = useDesignStore((s: Store) => s.selectedIds);
   const [loginBusy, setLoginBusy] = useState(false);
+  const [newType, setNewType] = useState<string | null>(null);
+  const source = useRef<{name:string; text:string; targetRoomId:string|null} | null>(null);
   const [importResult, setImportResult] = useState<ImportResult | null>(null);
   const started = useRef(false);
   const elder = session?.role === "elder";
@@ -132,8 +136,10 @@ export default function App() {
   useEffect(() => {
     if (started.current) return;
     started.current = true;
-    if (api.isMock()) void doLogin("child", "child", "child-demo");
-    else set({ loginOpen: true });
+    void api.restoreSession().then(s => {
+      if (s) return enterSession(s).then(() => undefined);
+      set({ loginOpen: true });
+    }).catch(e => set({ loginOpen: true, loginError: errText(e, "恢复登录失败") }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -189,6 +195,7 @@ export default function App() {
   const pickImport = async (file: File, targetRoomId: string | null) => {
     try {
       const text = await file.text();
+      source.current = {name:file.name, text, targetRoomId};
       const layout = objectsToLayout(useDesignStore.getState().objects, useHouseStore.getState().roomVersions);
       setImportResult(importText(file.name, text, { layout, types, devices, targetRoomId, newId }));
     } catch (e) {
@@ -202,7 +209,7 @@ export default function App() {
       <>
         <div className="ehc splash">
           <b style={{ fontSize: 22 }}>居家温度关怀系统</b>
-          <span>{api.isMock() && !loginError ? "正在进入演示模式…" : "请登录"}</span>
+          <span>{loginOpen || loginError ? "请登录" : "正在恢复登录…"}</span>
         </div>
         {(loginOpen || loginError) && (
           <div className="ehc">
@@ -236,7 +243,7 @@ export default function App() {
 
   return (
     <>
-      <Editor rightPanel={<RightPanel />} />
+      <Editor onNewType={() => setNewType("")} rightPanel={<RightPanel />} />
 
       {pollError && <div className="ehc banner">{pollError}</div>}
 
@@ -252,16 +259,29 @@ export default function App() {
             onCancel={() => set({ loginOpen: false })}
           />
         )}
-        {importOpen && (
+        {newType !== null && !elder && <TypeDialog code={newType} onClose={() => setNewType(null)} onCreated={type => {
+          const current = useHouseStore.getState();
+          const types = [...current.types.filter(t => t.typeId !== type.typeId), type];
+          set({types});
+          if (importOpen && source.current) {
+            const {name,text,targetRoomId} = source.current;
+            const layout = objectsToLayout(useDesignStore.getState().objects,current.roomVersions);
+            setImportResult(importText(name,text,{layout,types,devices:current.devices,targetRoomId,newId}));
+          }
+          setNewType(null);
+          notify(`已新增类型「${type.name}」`);
+        }} />}
+        {importOpen && newType === null && (
           <ImportDialog
             rooms={layoutRooms}
             defaultRoomId={useHouseStore.getState().listFilter.roomId !== "all" ? useHouseStore.getState().listFilter.roomId : null}
             result={importResult}
             onPick={pickImport}
+            onUnknown={setNewType}
             onApply={() => {
               if (!importResult) return;
               addImportedItems(importResult.items);
-              notify(`已加入 ${importResult.items.length} 件物品，跳过 ${importResult.errors.length} 条错误；请保存到后端`);
+              notify(`已加入 ${importResult.items.length} 件物品，跳过 ${importResult.errors.length} 条错误；请保存`);
               set({ importOpen: false });
               setImportResult(null);
             }}

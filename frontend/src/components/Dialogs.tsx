@@ -1,3 +1,4 @@
+import { Eye, EyeOff } from "lucide-react";
 import { useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { ImportResult } from "../lib/importExport";
@@ -35,13 +36,15 @@ export function LoginDialog(p: {
 }) {
   const [username, setUsername] = useState(DEFAULT_ACCOUNT[p.role]);
   const [password, setPassword] = useState(p.mock ? `${DEFAULT_ACCOUNT[p.role]}-demo` : "");
+  const [visible, setVisible] = useState(false);
   const switchRole = (r: Role) => {
+    setVisible(false);
     p.onRole(r);
     setUsername(DEFAULT_ACCOUNT[r]);
     setPassword(p.mock ? `${DEFAULT_ACCOUNT[r]}-demo` : "");
   };
   return (
-    <Modal title="登录" onClose={p.onCancel}>
+    <Modal title="居家温度关怀系统" onClose={p.onCancel}>
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -50,10 +53,10 @@ export function LoginDialog(p: {
       >
         <div className="seg">
           <button type="button" className={p.role === "child" ? "active" : ""} onClick={() => switchRole("child")}>
-            子女（配置）
+            家庭管理员
           </button>
           <button type="button" className={p.role === "elder" ? "active" : ""} onClick={() => switchRole("elder")}>
-            老人（查看与控制）
+            老人
           </button>
         </div>
         <div className="field">
@@ -62,10 +65,10 @@ export function LoginDialog(p: {
         </div>
         <div className="field">
           <label>密码</label>
-          <input type="password" value={password} autoComplete="current-password" onChange={(e) => setPassword(e.target.value)} autoFocus={!p.mock} />
+          <div className="password-field"><input type={visible ? "text" : "password"} value={password} autoComplete="current-password" onChange={(e) => setPassword(e.target.value)} autoFocus={!p.mock} /><button type="button" className="btn-icon" aria-label={visible ? "隐藏密码" : "显示密码"} aria-pressed={visible} onClick={() => setVisible(!visible)}>{visible ? <EyeOff size={17}/> : <Eye size={17}/>}</button></div>
         </div>
         {p.error && <div className="error-box">{p.error}</div>}
-        <p className="hint">演示账号见后端 README：子女 child、老人 elder；权限由后端校验，前端只负责显示对应入口。</p>
+
         <div className="modal-actions">
           <button type="submit" className="primary" disabled={p.busy || !username || !password}>
             {p.busy ? "登录中…" : "登录"}
@@ -80,6 +83,7 @@ export function ImportDialog(p: {
   rooms: Room[];
   defaultRoomId: string | null;
   result: ImportResult | null;
+  onUnknown: (code: string) => void;
   onPick: (file: File, targetRoomId: string | null) => void;
   onApply: () => void;
   onClose: () => void;
@@ -151,7 +155,7 @@ export function ImportDialog(p: {
                   {r.errors.map((e, i) => (
                     <tr key={i}>
                       <td>{e.line || "—"}</td>
-                      <td>{e.message}</td>
+                      <td>{e.message} {e.unknownType && <button className="link" onClick={() => p.onUnknown(e.unknownType!)}>新增类型</button>}</td>
                     </tr>
                   ))}
                 </tbody>

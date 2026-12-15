@@ -83,7 +83,7 @@ function placeFromPalette(dragItem, x, y, altKey) {
       item.name = device.name;
       extra = `，已关联设备 #${device.deviceId}`;
     } else {
-      extra = `；${room.name}没有空闲的${item.name}设备，暂不可控制`;
+      return { error: `请先在物品清单为${room.name}新增${item.name}` };
     }
   }
   return {
@@ -92,9 +92,10 @@ function placeFromPalette(dragItem, x, y, altKey) {
   };
 }
 
-export default function Editor({ rightPanel }) {
-  const { viewMode, dragItem, clearPaletteDrag, pan, zoom, isDrawingWall, cancelActiveTool, readOnly } = useUIStore();
+export default function Editor({ rightPanel, onNewType }) {
+  const { viewMode, dragItem, clearPaletteDrag, pan, zoom, isDrawingWall, isDrawingRoom, cancelActiveTool, readOnly } = useUIStore();
   const { addObject, undo, redo, removeObjects, selectedIds, duplicateSelected, updateObject } = useDesignStore();
+  const projectDrop = React.useRef(null);
   const [mousePos, setMousePos] = React.useState({
     x: dragItem?.offsetX || 0,
     y: dragItem?.offsetY || 0,
@@ -118,8 +119,15 @@ export default function Editor({ rightPanel }) {
           event.clientY <= rect.bottom;
 
         if (isInsideCanvas) {
-          const x = (event.clientX - rect.left - pan.x) / zoom;
-          const y = (event.clientY - rect.top - pan.y) / zoom;
+          const point = viewMode === '3D'
+            ? projectDrop.current?.(event.clientX, event.clientY)
+            : { x: (event.clientX - rect.left - pan.x) / zoom, y: (event.clientY - rect.top - pan.y) / zoom };
+          if (!point) {
+            notify('请在可见的房间地面上放置', 'error');
+            clearPaletteDrag();
+            return;
+          }
+          const { x, y } = point;
           const result = placeFromPalette(dragItem, x, y, event.altKey);
           if (result.error) {
             notify(result.error, 'error');
@@ -141,7 +149,7 @@ export default function Editor({ rightPanel }) {
       window.removeEventListener('mousemove', handleMouseMove);
       window.removeEventListener('mouseup', handleMouseUp);
     };
-  }, [dragItem, pan, zoom, addObject, clearPaletteDrag]);
+  }, [dragItem, viewMode, pan, zoom, addObject, clearPaletteDrag]);
 
   const previewMousePos = dragItem
     ? {
@@ -189,7 +197,7 @@ export default function Editor({ rightPanel }) {
         const objects = useDesignStore.getState().objects;
         const locked = selectedIds.filter((id) => objects.find((o) => o.id === id)?.locked);
         const removed = removeObjects(selectedIds);
-        if (locked.length) notify('已保存的房间不能删除（后端没有删除房间的接口）', 'error');
+        if (locked.length) notify('请点房间名称，在右侧删除空房间', 'error');
         else if (removed) {
           const devicesRemoved = objects.filter((o) => selectedIds.includes(o.id) && o.deviceId).length;
           notify(devicesRemoved ? `已删除 ${removed} 个图元；设备实例保留，可重新布放` : `已删除 ${removed} 个图元`);
@@ -207,10 +215,10 @@ export default function Editor({ rightPanel }) {
         <TopBar />
 
         <div className="main-content">
-          {!readOnly && <Sidebar />}
+          {!readOnly && <Sidebar onNewType={onNewType} />}
 
           <div className="canvas-container relative" id="canvas-container-inner">
-            {viewMode === '3D' && isDrawingWall && (
+            {viewMode === '3D' && (isDrawingWall || isDrawingRoom) && (
               <div
                 style={{
                   position: 'absolute',
@@ -229,7 +237,7 @@ export default function Editor({ rightPanel }) {
                   fontWeight: 600,
                 }}
               >
-                画墙请切换到 2D 平面图
+                {isDrawingRoom ? '在地面按住并拖出房间，松开后命名' : '在同一房间的地面依次点击墙的起点和终点'}
               </div>
             )}
 
@@ -237,7 +245,7 @@ export default function Editor({ rightPanel }) {
               <Canvas2D />
             ) : (
               <React.Suspense fallback={<div style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', color: 'var(--text-secondary)' }}>正在加载 3D 视图…</div>}>
-                <Canvas3D />
+                <Canvas3D projectDrop={projectDrop} />
               </React.Suspense>
             )}
 

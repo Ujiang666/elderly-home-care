@@ -12,6 +12,30 @@ public class CareController {
     private final Store db; private final CareService service; private final TemperatureAdviceService temperature;
     public CareController(Store db,CareService service,TemperatureAdviceService temperature) {this.db=db;this.service=service;this.temperature=temperature;}
     @GetMapping("/health") public Map<String,String> health(){return Map.of("status","UP");}
+    @GetMapping("/session")
+    public Map<String,String> session(org.springframework.security.core.Authentication user) {
+        boolean admin = user.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_CHILD"));
+        return Map.of("username", user.getName(), "role", admin ? "child" : "elder",
+                      "displayName", admin ? "家庭管理员" : "老人");
+    }
+
+    @PostMapping(value="/session", headers="X-Requested-With=XMLHttpRequest")
+    public Map<String,String> startSession(org.springframework.security.core.Authentication user,
+            jakarta.servlet.http.HttpServletRequest request, jakarta.servlet.http.HttpServletResponse response) {
+        if (request.getSession(false) != null) request.changeSessionId();
+        var context = org.springframework.security.core.context.SecurityContextHolder.createEmptyContext();
+        context.setAuthentication(user);
+        new org.springframework.security.web.context.HttpSessionSecurityContextRepository().saveContext(context, request, response);
+        return session(user);
+    }
+
+    @DeleteMapping(value="/session", headers="X-Requested-With=XMLHttpRequest")
+    public void endSession(jakarta.servlet.http.HttpServletRequest request) {
+        var session = request.getSession(false);
+        if (session != null) session.invalidate();
+        org.springframework.security.core.context.SecurityContextHolder.clearContext();
+    }
+
     @GetMapping("/family") public Map<String,Object> family(){return service.output(service.required(db.firstFamily(),"家庭"));}
     @GetMapping("/users") public List<Map<String,Object>> users(){return service.outputList(db.users());}
     @GetMapping("/rooms") public List<Map<String,Object>> rooms(){return service.outputList(db.rooms());}
@@ -38,6 +62,7 @@ public class CareController {
     public List<Map<String,Object>> importCsv(@PathVariable long id,@RequestBody String csv){return service.outputList(service.importItems(id,FurnitureCsv.parse(csv)));}
     @PostMapping("/furniture") public Map<String,Object> addItem(@RequestBody Map<String,Object> body){return service.output(service.addItem(body));}
     @PutMapping("/furniture/{id}") public Map<String,Object> updateItem(@PathVariable long id,@RequestBody Map<String,Object> body){return service.output(service.updateItem(id,body));}
+    @DeleteMapping("/rooms/{id}") public Map<String,Boolean> deleteRoom(@PathVariable long id){service.deleteRoom(id);return Map.of("deleted",true);}
     @DeleteMapping("/furniture/{id}") public Map<String,Boolean> deleteItem(@PathVariable long id){service.required(db.item(id),"家具");db.deleteItem(id);return Map.of("deleted",true);}
     @GetMapping("/devices") public List<Map<String,Object>> devices(@RequestParam(required=false) Long roomId){return service.outputList(roomId==null?db.devices():db.roomDevices(roomId));}
     @GetMapping("/device-types") public List<Map<String,Object>> deviceTypes(){return service.outputList(db.deviceTypes());}

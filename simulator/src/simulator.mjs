@@ -140,6 +140,7 @@ export class Simulator {
     }
     this.stats.claimed++;
     const attempt = claimed.attempt;
+    if (!this.devices.has(String(cmd.deviceId))) await this.discover();
     const d = this.device(cmd.deviceId);
     const value = this.parseValue(d.type, cmd.capability, cmd.requestedValue);
     const tag = `[${rid}] ${d.name}(#${d.id}) ${cmd.capability}=${JSON.stringify(value)} 第${attempt}次`;

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ZoomIn, ZoomOut, Maximize, RotateCcw } from 'lucide-react';
+import { ZoomIn, ZoomOut, RotateCcw } from 'lucide-react';
 import { useDesignStore } from '../../store/useDesignStore';
 import { useUIStore } from '../../store/useUIStore';
 import { resolveConstraints, resolveWallEndpoint, constrainAngle } from '../../engine/constraintEngine';
@@ -264,7 +264,7 @@ export default function Canvas2D() {
         if (Math.hypot(x2 - x1, y2 - y1) > 5) {
           // [本组修改] 后端按房间保存墙体：两端必须在同一个房间内
           if (!wallFitsRoom(objects, existingStart, nextPoint)) {
-            notify('墙体两端都要在同一个房间内（后端按房间保存墙体），跨房间请分段画', 'error');
+            notify('墙体两端都要在同一个房间内，跨房间请分段画', 'error');
             drawingWallStartRef.current = null;
             currentMousePosRef.current = null;
             setDrawingWallStart(null);
@@ -706,6 +706,7 @@ export default function Canvas2D() {
    * Zoom in/out by a fixed step, centered on the canvas viewport center.
    * Used by toolbar buttons and keyboard shortcuts.
    */
+  const nightMode = useUIStore(s => s.nightMode);
   const zoomByStep = useCallback(
     (direction) => {
       if (!containerRef.current) return;
@@ -894,7 +895,7 @@ export default function Canvas2D() {
   const typeById = useMemo(() => new Map(types.map((t) => [t.typeId, t])), [types]);
   const sampleAt = (x, y) => {
     const room = roomObjects.find((r) => Math.abs(x - r.x) <= r.width / 2 && Math.abs(y - r.y) <= r.height / 2);
-    return room ? samples.find((smp) => smp.roomId === room.id) : undefined;
+    return room ? samples.find((smp) => smp.roomId === (room.roomId ?? room.id)) : undefined;
   };
   // [本组修改] 文字按缩放反向放大，缩小查看整屋时也看得清
   const labelScale = Math.min(3, Math.max(0.7, 1 / zoom));
@@ -982,7 +983,7 @@ export default function Canvas2D() {
       onPointerCancel={resetTransientInteraction}
       onPointerLeave={() => setHoveredObjId(null)}
       onContextMenu={(event) => event.preventDefault()}
-      style={{ cursor, touchAction: 'none' }}
+      style={{ cursor, touchAction: 'none', background: nightMode ? '#050816' : '#24344a' }}
     >
       {/* ── Context hint ── */}
       <div
@@ -1003,7 +1004,7 @@ export default function Canvas2D() {
         }}
       >
         {readOnly
-          ? '老人视图：点选设备即可控制 · 滚轮平移 · Ctrl+滚轮缩放'
+          ? '点选设备即可控制 · 滚轮平移 · Ctrl+滚轮缩放'
           : isDrawingRoom
             ? '按下并拖动画出房间矩形（0.5 m 网格，按住 Alt 为 10 cm）'
             : isDrawingWall
@@ -1013,8 +1014,11 @@ export default function Canvas2D() {
                 : '滚轮平移 · Ctrl+滚轮缩放 · 空格+拖动平移 · 拖动时按住 Alt 用 10 cm 细网格'}
       </div>
 
+      <div className="floor-scale"><span style={{width: 50 * zoom}} />0.5 m</div>
       {/* ── Zoom Controls Overlay ── */}
-      <div className="canvas-zoom-controls" data-testid="zoom-controls">
+      <div className="canvas-zoom-controls" data-testid="zoom-controls"
+        onPointerDown={event => event.stopPropagation()}
+        onPointerUp={event => event.stopPropagation()}>
         <button
           className="zoom-ctrl-btn"
           data-testid="zoom-in-btn"
@@ -1043,14 +1047,7 @@ export default function Canvas2D() {
 
         <div className="zoom-ctrl-divider" />
 
-        <button
-          className="zoom-ctrl-btn"
-          data-testid="fit-view-btn"
-          onClick={fitToView}
-          title="适配视图（Ctrl 1）"
-        >
-          <Maximize size={14} strokeWidth={2} />
-        </button>
+
 
         <button
           className="zoom-ctrl-btn"
@@ -1524,13 +1521,22 @@ export default function Canvas2D() {
 
         {/* [本组修改] 房间名称与尺寸：画在家具上层，避免被衣柜等遮住 */}
         {roomObjects.map((room) => (
-          <div
+          <button type="button"
             key={`label-${room.id}`}
-            className="absolute pointer-events-none"
+            className="absolute" disabled={readOnly || isMeasuring}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(event) => {
+              event.stopPropagation();
+              if (blockPointer) useUIStore.getState().cancelActiveTool();
+              selectObject(room.id);
+              useHouseStore.getState().set({ rightTab: 'inspect' });
+            }}
             style={{
               left: `${(room.x || 0) - (room.width || 0) / 2 + 12 * labelScale}px`,
               top: `${(room.y || 0) - (room.height || 0) / 2 + 12 + 4 * labelScale}px`,
               zIndex: 940,
+              pointerEvents: readOnly || isMeasuring ? 'none' : 'auto',
+              cursor: 'pointer',
               padding: `${1 * labelScale}px ${6 * labelScale}px`,
               borderRadius: `${4 * labelScale}px`,
               background: 'rgba(11, 15, 26, 0.72)',
@@ -1544,7 +1550,7 @@ export default function Canvas2D() {
             <span style={{ fontWeight: 500, color: '#94A3B8', marginLeft: `${5 * labelScale}px`, fontSize: `${10 * labelScale}px` }}>
               {((room.width || 0) / 100).toFixed(1)} × {((room.height || 0) / 100).toFixed(1)} m{room.locked ? '' : ' · 未保存'}
             </span>
-          </div>
+          </button>
         ))}
 
         {/* [本组修改] 画房间预览 */}

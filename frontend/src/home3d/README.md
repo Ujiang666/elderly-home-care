@@ -16,7 +16,7 @@
 | `engine/constraintEngine.js` | `523cbb49ffa9` | **原样** | 无（约束：墙端点角点吸附、对齐、门窗吸附墙体、15° 取整） |
 | `engine/collisionEngine.js` | `1c7c8f128d09` | **原样** | 无（AABB 碰撞检测与推出） |
 | `engine/dependencyEngine.js` | `dd5d0906eb83` | **原样** | 无（墙体移动时门窗跟随） |
-| `store/useDesignStore.js` | `bed8dce2ddaf` | 修改 | 持久化出口可插拔（`setPersistenceAdapter`），默认仍是 localStorage，运行时换成后端适配器；新对象 ID 加 `new-` 前缀；`locked` 图元（已保存的房间）不能删除 / 复制；复制设备图元时不复制设备关联 |
+| `store/useDesignStore.js` | `bed8dce2ddaf` | 修改 | 持久化出口可插拔（`setPersistenceAdapter`），默认仍是 localStorage，运行时换成后端适配器；新对象 ID 加 `new-` 前缀；`locked` 图元（已保存的房间）通过专用接口删除；复制操作跳过房间与设备 |
 | `store/useUIStore.js` | `8816dc034893` | 修改 | 去掉 Vastu、楼层、英制；新增 `readOnly`（老人视图）、画房间工具、设备图层、夜景、`fitRequest` |
 | `pages/Editor.jsx` | `32a9c1543372` | 修改 | 放下图元时按本项目规则：必须在房间内、落地家具碰撞避让、设备自动关联、门窗吸附并转成与墙平行；右侧面板可由 App 传入；R / Shift+R / Ctrl+S 快捷键；3D 视图按需加载 |
 | `components/canvas/Canvas2D.jsx` | `b6129acdeb1f` | 修改 | 0.5 m 网格（Alt 10 cm）；房间图层与画房间工具；墙必须在房间内；只有落地家具参与碰撞；设备图层徽标、灯光光晕、设备示意图；老人视图只读；中文提示 |

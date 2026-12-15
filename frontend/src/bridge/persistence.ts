@@ -37,7 +37,7 @@ export const backendPersistence = {
     const hs = useHouseStore.getState();
     const layout = objectsToLayout(objects, hs.roomVersions);
     // 保存前校验（需求规格 UC-F3 E3/E4）：不通过就列出问题，不发请求
-    const problems = validateLayout(layout, hs.devices);
+    const problems = validateLayout(layout, hs.devices, hs.types);
     if (problems.length) {
       hs.set({ problems });
       return false;
@@ -86,7 +86,7 @@ export async function saveHouse(): Promise<void> {
     const ok = await useDesignStore.getState().saveDesign();
     if (ok) {
       hs.set({ dirty: false });
-      notify("布局已保存到后端，并已重新读取；刷新页面后可完整恢复");
+      notify("布局已保存");
     }
   } catch (e) {
     if (e instanceof ConflictError) notify(e.message, "error");
@@ -104,7 +104,10 @@ export async function reloadHouse(): Promise<void> {
 }
 
 export async function login(role: Role, username: string, password: string): Promise<Session> {
-  const s = await api.login(role, username, password);
+  return enterSession(await api.login(role, username, password));
+}
+
+export async function enterSession(s: Session) {
   useHouseStore.getState().set({ session: s, rightTab: s.role === "elder" ? "care" : "inspect", command: null, loginOpen: false, loginError: null });
   useUIStore.getState().setReadOnly(s.role === "elder");
   useUIStore.getState().cancelActiveTool();
@@ -144,7 +147,7 @@ export async function sendCommand(deviceId: string, capability: string, value: s
   hs.set({ command: { deviceId, capability, status: "PENDING", message: "" } });
   try {
     const res = await api.sendCommand(deviceId, capability, value, (status) => hs.set({ command: { deviceId, capability, status, message: "" } }));
-    hs.set({ command: { deviceId, capability, status: res.status, message: res.message + (res.requestId ? `（requestId ${res.requestId.slice(0, 8)}）` : "") } });
+    hs.set({ command: { deviceId, capability, status: res.status, message: res.message } });
   } catch (e) {
     hs.set({ command: { deviceId, capability, status: "ERROR", message: errText(e, "命令下发失败") } });
   }
@@ -186,13 +189,12 @@ export function exportItems(format: "csv" | "json") {
   notify(`已导出 ${items.length} 件物品（按物品清单当前筛选）`);
 }
 
-/** 切换子女 / 老人：mock 模式直接登录，真实后端弹登录框 */
-export function switchRole() {
+export async function logout() {
   const hs = useHouseStore.getState();
-  const elder = hs.session?.role === "elder";
-  const next: Role = elder ? "child" : "elder";
-  if (!elder && hs.dirty && !window.confirm("有未保存的修改，切换账号会丢弃这些修改。继续吗？")) return;
-  hs.set({ loginRole: next, loginError: null });
-  if (api.isMock()) void login(next, next, `${next}-demo`).catch((e) => notify(errText(e, "登录失败"), "error"));
-  else hs.set({ loginOpen: true });
+  if (hs.saving || (hs.dirty && !window.confirm("有未保存的修改，确定退出吗？"))) return;
+  try {
+    await api.logout();
+    hs.set({ dirty: false, session: null });
+    window.location.reload();
+  } catch (e) { notify(errText(e, "退出失败"), "error"); }
 }

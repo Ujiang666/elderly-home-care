@@ -31,14 +31,17 @@ export function deviceVisual(deviceType: string | undefined, device: Device | un
     case "LIGHT": {
       const on = s.power === true;
       const b = Math.max(0, Math.min(100, numOr(s.brightness, 100)));
-      return { ...base, on, level: on ? b / 100 : 0, color: "#FCD34D", label: on ? `开 · ${Math.round(b)}%` : "关", tone: on ? "on" : "off" };
+      const k = numOr(s.colorTemperature, 4000);
+      const color = k < 3500 ? "#ffd29a" : k < 5000 ? "#ffecd4" : "#e1edff";
+      return { ...base, on, level: on ? b / 100 : 0, color, label: on ? `开 · ${Math.round(b)}% · ${k} K` : "关", tone: on ? "on" : "off" };
     }
     case "AC": {
       const on = s.power === true;
       const mode = String(s.mode ?? "AUTO");
+      const speeds: Record<string,string> = {AUTO:"自动风",LOW:"低速",MEDIUM:"中速",HIGH:"高速"};
       const t = numOr(s.targetTemperature, NaN);
       const temp = Number.isFinite(t) ? `${t}℃` : "";
-      return { ...base, on, level: on ? 1 : 0, color: MODE_COLOR[mode] ?? "#94A3B8", label: on ? `${MODE_TEXT[mode] ?? mode} ${temp}` : `关 ${temp}`.trim(), tone: on ? "on" : "off" };
+      return { ...base, on, level: on ? 1 : 0, color: MODE_COLOR[mode] ?? "#94A3B8", label: on ? `${MODE_TEXT[mode] ?? mode} ${temp} · ${speeds[String(s.fanSpeed ?? "AUTO")] ?? s.fanSpeed}` : `关 ${temp}`.trim(), tone: on ? "on" : "off" };
     }
     case "CURTAIN": {
       const p = Math.max(0, Math.min(100, numOr(s.position, 0)));

@@ -57,8 +57,8 @@ export const config = {
 
 /** 与 SeedData.java 一致的设备初始状态，重置时用 */
 export const INITIAL_STATES = {
-  AC: { power: false, targetTemperature: 26, mode: "AUTO" },
-  LIGHT: { power: false, brightness: 50 },
+  AC: { power: false, targetTemperature: 26, mode: "AUTO", fanSpeed: "AUTO" },
+  LIGHT: { power: false, brightness: 50, colorTemperature: 4000 },
   CURTAIN: { position: 0 },
 };
 /** 个别设备的初始亮度与种子数据不同 */

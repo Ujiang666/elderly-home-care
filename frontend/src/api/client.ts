@@ -3,6 +3,8 @@
 // - VITE_USE_MOCK=false：走真实后端 /api（Vite 代理到 127.0.0.1:8080），HTTP Basic 认证。
 import {
   isServerId,
+  toIso,
+  parseJson,
   toBackendFurniture,
   toDevice,
   toFurnitureTypes,
@@ -122,15 +124,41 @@ export const api = {
         if (!(e instanceof ApiError && e.status === 403)) throw e;
       }
       if ((role === "child") !== isChild) throw new ApiError(403, role === "child" ? "该账号不是子女账号" : "请使用老人账号登录老人视图");
-      return { role, username, displayName: isChild ? "子女" : "老人" };
+      if (!USE_MOCK) {
+        const session = await request<Session>("POST", "/session");
+        auth = null;
+        return session;
+      }
+      sessionStorage.setItem("ehc.mock.role", role);
+      return { role, username, displayName: isChild ? "家庭管理员" : "老人" };
     } catch (e) {
       auth = null;
       throw e;
     }
   },
 
-  logout() {
+  async restoreSession(): Promise<Session | null> {
+    if (USE_MOCK) {
+      const role = sessionStorage.getItem("ehc.mock.role");
+      if (role !== "child" && role !== "elder") return null;
+      return api.login(role, role, role + "-demo");
+    }
+    try { return await request<Session>("GET", "/session"); }
+    catch (e) { if (e instanceof ApiError && e.status === 401) return null; throw e; }
+  },
+
+  async logout() {
+    if (!USE_MOCK) {
+      try { await request("DELETE", "/session"); }
+      catch (e) { if (!(e instanceof ApiError && e.status === 401)) throw e; }
+    }
+    sessionStorage.removeItem("ehc.mock.role");
     auth = null;
+  },
+
+  async registerTemplate(body: {code:string; name:string; category:string; defaultWidth:number; defaultHeight:number; deviceType?:string; capabilities?:Record<string, unknown>}) {
+    const row = await request<BackendFurnitureType>("POST", "/furniture-types", body);
+    return toFurnitureTypes([row], body.deviceType ? [{code:body.deviceType, capabilitiesJson:JSON.stringify(body.capabilities)}] : [])[0];
   },
 
   async loadHouse(): Promise<HouseData> {
@@ -232,8 +260,33 @@ export const api = {
     }
   },
 
+  async createDevice(roomId: number, type: string, name: string) {
+    const defaults: Record<string, object> = { AC: {power:false, mode:"AUTO", targetTemperature:26}, LIGHT:{power:false, brightness:50}, CURTAIN:{position:0} };
+    return request("POST", "/devices", { roomId, type, name, state: defaults[type] ?? {} });
+  },
+
+  async createItem(body: {roomId: number; type: string; name: string; x: number; y: number; createDevice: boolean}) {
+    return request<BackendFurniture>("POST", "/furniture", body);
+  },
+
+  async deleteRoom(id: string) {
+    await request("DELETE", `/rooms/${enc(id)}`);
+  },
+
   async listDevices(): Promise<Device[]> {
     return (await request<BackendDevice[]>("GET", "/devices")).map(toDevice);
+  },
+
+  async deviceHistory(deviceId: string, roomId: string, sensor: boolean) {
+    if (sensor) {
+      const rows = await request<Array<{sensorId: number; sampledAt: string; temperature: number; humidity: number}>>("GET", `/rooms/${enc(roomId)}/samples`);
+      return rows.filter(row => String(row.sensorId) === deviceId).reverse().map(row => ({
+        time: Date.parse(toIso(row.sampledAt)),
+        state: {temperature: row.temperature, humidity: row.humidity} as Record<string, unknown>,
+      }));
+    }
+    const rows = await request<Array<{changedAt: string; stateJson: string}>>("GET", `/devices/${enc(deviceId)}/state-history`);
+    return rows.reverse().map(row => ({time: Date.parse(toIso(row.changedAt)), state: parseJson<Record<string, unknown>>(row.stateJson, {})}));
   },
 
   async latestSamples(roomIds: string[]): Promise<RoomSample[]> {

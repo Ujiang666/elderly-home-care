@@ -6,7 +6,9 @@ import { useUIStore } from '../../store/useUIStore';
 // 改动：中文界面；去掉价格与材质颜色（后端不保存）；新增“所在房间”、“关联设备”（图元 ↔ 设备）与设备控制区；
 //       老人视图只读，只保留设备控制。尺寸 / 位置 / 旋转的编辑方式沿用原面板。
 import { useHouseStore } from '../../../bridge/useHouseStore';
-import { sendCommand } from '../../../bridge/persistence';
+import { api } from "../../../api/client";
+import { notify } from "../../../bridge/useHouseStore";
+import { loadHouse, sendCommand } from '../../../bridge/persistence';
 import { bindableDevices, roomAt, roomsOf } from '../../../bridge/geometry';
 import DeviceControls from '../../../components/DeviceControls';
 
@@ -54,10 +56,10 @@ export default function PropertiesPanel() {
             <Box size={22} />
           </div>
           <div style={{ fontWeight: 600, color: 'var(--text-primary)', marginBottom: '4px' }}>{readOnly ? '点选一个设备' : '没有选中图元'}</div>
-          <div style={{ fontSize: '0.74rem', maxWidth: 240 }}>
+          <div style={{ fontSize: '0.74rem', maxWidth: 240, whiteSpace: 'pre-line' }}>
             {readOnly
               ? '在 2D 平面图或 3D 视图中点一下灯、空调、窗帘，就能在这里控制它。'
-              : '点一下图元查看属性；设备图元还能关联设备并直接控制。快捷键：Delete 删除，R 旋转 15°，Shift+R 旋转 90°，Ctrl+Z 撤销，Ctrl+S 保存。'}
+              : 'Delete　删除\nR　旋转 15°\nShift+R　旋转 90°\nCtrl+Z　撤销\nCtrl+S　保存'}
           </div>
         </div>
       </div>
@@ -85,6 +87,20 @@ export default function PropertiesPanel() {
   }
 
   const selectedObj = selectedObjects[0];
+  if (selectedObj.type === 'room') {
+    const removeRoom = async () => {
+      const state = useHouseStore.getState();
+      if (state.dirty || state.saving || !selectedObj.locked) return notify('请先保存布局，再删除房间', 'error');
+      if (!window.confirm(`删除「${selectedObj.name}」及其墙体和门窗？`)) return;
+      try {
+        await api.deleteRoom(selectedObj.roomId ?? selectedObj.id);
+        if (await loadHouse()) notify('房间已删除');
+      } catch (e) { notify(e.message || '删除失败', 'error'); }
+    };
+    return <div className="properties-panel room-properties"><h3>{selectedObj.name}</h3>
+      {!readOnly && <button className="btn btn-danger" onClick={removeRoom}>删除房间</button>}
+    </div>;
+  }
   const isWall = selectedObj.type === 'wall';
   const isDevice = selectedObj.type === 'device';
   const isOpening = selectedObj.type === 'door' || selectedObj.type === 'window';
@@ -120,14 +136,14 @@ export default function PropertiesPanel() {
           </h3>
           <span style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', fontWeight: 500, marginTop: '2px', display: 'block' }}>
             {TYPE_TEXT[selectedObj.type] || selectedObj.type}
-            {type ? ` · ${type.name}（${type.typeId}）` : ''}
+            {type ? ` · ${type.name}` : ''}
             {room ? ` · ${room.name}` : isWall ? '' : ' · 不在任何房间内'}
             {/^\d+$/.test(selectedObj.id) ? '' : ' · 未保存'}
           </span>
         </div>
         {!readOnly && (
           <div style={{ display: 'flex', gap: '2px' }}>
-            <button className="btn-icon tooltip-container" data-tooltip="复制" onClick={duplicateSelected}>
+            <button className="btn-icon tooltip-container" data-tooltip={isDevice ? "请先新增模拟设备" : "复制"} disabled={isDevice} onClick={duplicateSelected}>
               <Copy size={14} />
             </button>
             <button className="btn-icon tooltip-container" data-tooltip="上移一层" onClick={() => bringForward(selectedObj.id)}>
@@ -165,9 +181,9 @@ export default function PropertiesPanel() {
                   className="prop-input"
                   data-testid="device-binding"
                   value={selectedObj.deviceId ? String(selectedObj.deviceId) : ''}
-                  onChange={(event) => updateObjectWithHistory(selectedObj.id, { deviceId: event.target.value || null })}
+                  onChange={(event) => updateObjectWithHistory(selectedObj.id, { deviceId: event.target.value })}
                 >
-                  <option value="">不关联（只布放图元）</option>
+                  {!selectedObj.deviceId && <option value="" disabled>请选择模拟设备</option>}
                   {[...currentBound, ...options].map((d) => (
                     <option key={d.deviceId} value={d.deviceId}>
                       #{d.deviceId} {d.name}
@@ -197,7 +213,7 @@ export default function PropertiesPanel() {
                 <input type="number" className="prop-input" value={Math.round(selectedObj.height || 0)} onChange={(event) => handleNumberChange('height', event.target.value)} />
               </div>
               <div>
-                <label className="prop-sub-label">高（3D）</label>
+                <label className="prop-sub-label">高</label>
                 <input
                   type="number"
                   className="prop-input"
