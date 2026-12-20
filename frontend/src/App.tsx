@@ -10,6 +10,8 @@ import { ImportDialog, LoginDialog, ProblemsDialog, RoomNameDialog } from "./com
 import TypeDialog from "./components/TypeDialog";
 import ItemList from "./components/ItemList";
 import TemperatureCare from "./components/TemperatureCare";
+import ScenePanel, { SceneQuickBar } from "./components/ScenePanel";
+import AlertsPanel, { GasBanner } from "./components/AlertsPanel";
 import PropertiesPanel from "./home3d/components/layout/PropertiesPanel";
 import Editor from "./home3d/pages/Editor";
 import { useDesignStore } from "./home3d/store/useDesignStore";
@@ -39,28 +41,37 @@ function RightPanel() {
   const pollError = useHouseStore((s) => s.pollError);
   const listFilter = useHouseStore((s) => s.listFilter);
   const roomVersions = useHouseStore((s) => s.roomVersions);
+  const unread = useHouseStore((s) => s.alerts.filter((a) => a.status === "OPEN").length);
   const set = useHouseStore((s) => s.set);
   const objects = useDesignStore((s: Store) => s.objects);
   const selectedIds = useDesignStore((s: Store) => s.selectedIds);
   const layout = useMemo(() => objectsToLayout(objects, roomVersions), [objects, roomVersions]);
   const elder = session?.role === "elder";
 
+  const alertsLabel = unread ? `提醒 ${unread}` : "提醒";
   const tabs: { key: typeof tab; label: string }[] = elder
     ? [
-        { key: "inspect", label: "设备控制" },
+        { key: "inspect", label: "设备" },
+        { key: "scene", label: "场景" },
         { key: "care", label: "温度关怀" },
+        { key: "alerts", label: alertsLabel },
       ]
     : [
-        { key: "inspect", label: "属性 / 控制" },
-        { key: "list", label: "物品清单" },
-        { key: "care", label: "温度关怀" },
+        { key: "inspect", label: "属性" },
+        { key: "list", label: "清单" },
+        { key: "scene", label: "场景" },
+        { key: "care", label: "温控" },
+        { key: "alerts", label: alertsLabel },
       ];
 
   return (
     <aside className="right-panel">
+      <div className="ehc">
+        <SceneQuickBar />
+      </div>
       <div className="right-tabs">
         {tabs.map((t) => (
-          <button key={t.key} className={tab === t.key ? "on" : ""} onClick={() => set({ rightTab: t.key })} data-testid={`tab-${t.key}`}>
+          <button key={t.key} className={`${tab === t.key ? "on" : ""} ${t.key === "alerts" && unread ? "has-alert" : ""}`} onClick={() => set({ rightTab: t.key })} data-testid={`tab-${t.key}`}>
             {t.label}
           </button>
         ))}
@@ -86,9 +97,19 @@ function RightPanel() {
           />
         </div>
       )}
+      {tab === "scene" && (
+        <div className="right-scroll ehc">
+          <ScenePanel rooms={layout.rooms} />
+        </div>
+      )}
       {tab === "care" && (
         <div className="right-scroll ehc">
           <TemperatureCare rooms={layout.rooms} devices={devices} samples={samples} lastRefresh={lastRefresh} error={pollError} />
+        </div>
+      )}
+      {tab === "alerts" && (
+        <div className="right-scroll ehc">
+          <AlertsPanel />
         </div>
       )}
     </aside>
@@ -149,9 +170,9 @@ export default function App() {
     return startPolling();
   }, [session]);
 
-  // 在温度关怀页点选设备时，切到控制页
+  // 在温度关怀 / 场景 / 提醒页点选设备时，切到控制页
   useEffect(() => {
-    if (selectedIds.length && useHouseStore.getState().rightTab === "care") set({ rightTab: "inspect" });
+    if (selectedIds.length && ["care", "scene", "alerts"].includes(useHouseStore.getState().rightTab)) set({ rightTab: "inspect" });
   }, [selectedIds, set]);
 
   useEffect(() => {
@@ -246,6 +267,7 @@ export default function App() {
       <Editor onNewType={() => setNewType("")} rightPanel={<RightPanel />} />
 
       {pollError && <div className="ehc banner">{pollError}</div>}
+      <GasBanner />
 
       <div className="ehc">
         {loginOpen && (
