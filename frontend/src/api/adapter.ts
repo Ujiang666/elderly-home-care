@@ -1,7 +1,8 @@
 // 前端整屋模型 ⇄ 后端按房间存储模型 的换算（纯函数，无网络）。
 // 坐标与布局规则在此模块中实现；修改时须与后端接口保持一致。
 import { CAPABILITY_LABELS, ENUM_LABELS, categoryOf } from "../data/catalog";
-import type { CapabilitySpec, Device, FurnitureItem, FurnitureType, Layout, Opening, OpeningKind, Room, RoomSample, Wall } from "../types";
+import { DEFAULT_CARE_SETTINGS } from "../types";
+import type { CapabilitySpec, CareAlert, CareSettings, ClimateAction, ClimateStatus, Device, EnvironmentInfo, FurnitureItem, FurnitureType, Layout, Opening, OpeningKind, Room, RoomSample, Scene, SceneExecution, SceneStepResult, SceneTrigger, Wall } from "../types";
 
 export const LAYOUT_SCHEMA = "ehc-room-layout/1";
 export const WALL_THICKNESS = 12;
@@ -435,3 +436,190 @@ export function toBackendFurniture(f: FurnitureItem, room: Room, backendRoomId: 
 }
 
 export const isServerId = (id: string) => /^\d+$/.test(id);
+
+// ============================================================================
+// 第 14 周：场景、温控、提醒、阈值的后端行 → 前端模型（字段约定见 06-第14周接口约定.md）。
+// 换算尽量宽容：字段名大小写 / 下划线都认（CareService.output 之前的 MIN_TEMPERATURE 也能读），
+// JSON 字段既可以是对象也可以是字符串（triggerJson / actionsJson），数字 ID 一律转字符串。
+// ============================================================================
+
+/** 不区分大小写和下划线取字段：field(row, "manualOverrideUntil") 也能读到 MANUAL_OVERRIDE_UNTIL */
+export function field(row: unknown, name: string): any {
+  if (!row || typeof row !== "object") return undefined;
+  const o = row as Record<string, unknown>;
+  if (name in o) return o[name];
+  const want = name.replace(/_/g, "").toLowerCase();
+  for (const [k, v] of Object.entries(o)) if (k.replace(/_/g, "").toLowerCase() === want) return v;
+  return undefined;
+}
+
+const numOrUndef = (v: unknown) => (v == null || v === "" || !Number.isFinite(Number(v)) ? undefined : Number(v));
+const strOrUndef = (v: unknown) => (v == null || v === "" ? undefined : String(v));
+const jsonField = <T>(row: unknown, name: string, fallback: T): T => {
+  const v = field(row, name) ?? field(row, `${name}Json`);
+  if (typeof v === "string") return parseJson<T>(v, fallback);
+  return (v as T) ?? fallback;
+};
+
+export function toScene(row: any): Scene {
+  const trigger = jsonField<any>(row, "trigger", { type: "MANUAL" });
+  const actions = jsonField<any[]>(row, "actions", []);
+  return {
+    id: String(field(row, "id")),
+    code: String(field(row, "code") ?? ""),
+    name: String(field(row, "name") ?? ""),
+    enabled: field(row, "enabled") !== false,
+    builtin: field(row, "builtin") === true || ["HOME", "AWAY", "SLEEP"].includes(String(field(row, "code"))),
+    trigger: {
+      type: (String(trigger.type ?? "MANUAL").toUpperCase() as SceneTrigger["type"]),
+      time: strOrUndef(trigger.time),
+      roomId: strOrUndef(trigger.roomId),
+      condition: trigger.condition,
+      minutes: numOrUndef(trigger.minutes),
+    },
+    actions: actions.map((a) => ({
+      deviceId: String(a.deviceId),
+      capability: String(a.capability),
+      value: a.value ?? null,
+      useTarget: a.useTarget === true,
+      delaySeconds: Number(a.delaySeconds ?? 0) || 0,
+    })),
+    updatedAt: strOrUndef(field(row, "updatedAt")) && toIso(field(row, "updatedAt")),
+  };
+}
+
+/** 前端场景 → 请求体（设备 ID 转回数字） */
+export function fromScene(s: Omit<Scene, "id" | "code" | "builtin">) {
+  const t = s.trigger;
+  return {
+    name: s.name.trim(),
+    enabled: s.enabled,
+    trigger:
+      t.type === "SCHEDULE"
+        ? { type: t.type, time: t.time }
+        : t.type === "SENSOR"
+          ? { type: t.type, roomId: Number(t.roomId), condition: t.condition, minutes: t.minutes ?? 0 }
+          : { type: "MANUAL" },
+    actions: s.actions.map((a) => ({
+      deviceId: Number(a.deviceId),
+      capability: a.capability,
+      value: a.useTarget ? null : a.value,
+      useTarget: a.useTarget === true,
+      delaySeconds: a.delaySeconds,
+    })),
+  };
+}
+
+export function toSceneExecution(row: any): SceneExecution {
+  const steps = field(row, "steps") != null ? jsonField<any[]>(row, "steps", []) : jsonField<any[]>(row, "results", []);
+  return {
+    executionId: String(field(row, "executionId") ?? field(row, "id")),
+    sceneId: String(field(row, "sceneId")),
+    sceneName: String(field(row, "sceneName") ?? ""),
+    status: String(field(row, "status") ?? "RUNNING").toUpperCase() as SceneExecution["status"],
+    trigger: String(field(row, "trigger") ?? "MANUAL"),
+    triggeredBy: strOrUndef(field(row, "triggeredBy")),
+    startedAt: toIso(field(row, "startedAt")),
+    finishedAt: strOrUndef(field(row, "finishedAt")) && toIso(field(row, "finishedAt")),
+    summary: strOrUndef(field(row, "summary")),
+    steps: steps.map((s, i) => ({
+      index: Number(s.index ?? i),
+      deviceId: String(s.deviceId),
+      deviceName: String(s.deviceName ?? `设备 ${s.deviceId}`),
+      roomName: strOrUndef(s.roomName),
+      capability: String(s.capability),
+      value: s.value ?? null,
+      status: String(s.status ?? "WAITING").toUpperCase() as SceneStepResult["status"],
+      reason: String(s.reason ?? s.errorMessage ?? ""),
+      requestId: strOrUndef(s.requestId),
+      actualValue: s.actualValue ?? null,
+    })),
+  };
+}
+
+const CLIMATE_ACTIONS = ["HEAT", "COOL", "DEHUMIDIFY", "HOLD", "VENTILATE", "OFF", "PAUSED_MANUAL", "PAUSED_SENSOR", "PAUSED_DEVICE", "NO_DATA", "MANUAL_ONLY"];
+
+/**
+ * GET /rooms/{id}/temperature-advice → ClimateStatus。
+ * 兼容第 13 周基线（action = MANUAL_ONLY / NO_DATA，输入都在 input 里，suggestedTargetTemperature 为 null）。
+ */
+export function toClimate(roomId: string, row: any): ClimateStatus {
+  const input = field(row, "input") ?? {};
+  const pick = (name: string) => field(row, name) ?? field(input, name);
+  let action = String(field(row, "action") ?? "NO_DATA").toUpperCase();
+  if (!CLIMATE_ACTIONS.includes(action)) action = "HOLD";
+  const target = numOrUndef(field(row, "targetTemperature") ?? field(row, "suggestedTargetTemperature"));
+  const until = strOrUndef(pick("manualOverrideUntil"));
+  const manual = pick("manualOverride") === true || !!until;
+  const reasons = field(row, "reasons");
+  const explanation = String(field(row, "explanation") ?? "");
+  const last = field(row, "lastCommand") ?? field(row, "pendingCommand");
+  const evaluatedAt = strOrUndef(field(row, "evaluatedAt"));
+  return {
+    roomId,
+    action: action as ClimateAction,
+    automatic: field(row, "automatic") === true || (field(row, "automatic") == null && ["HEAT", "COOL", "DEHUMIDIFY", "HOLD", "VENTILATE"].includes(action)),
+    temperature: numOrUndef(pick("temperature")),
+    humidity: numOrUndef(pick("humidity")),
+    sampledAt: strOrUndef(pick("sampledAt")) && toIso(pick("sampledAt")),
+    sensorOnline: pick("sensorOnline") !== false,
+    stale: pick("stale") === true,
+    outdoorTemperature: numOrUndef(pick("outdoorTemperature")),
+    season: strOrUndef(pick("season")),
+    comfortMin: numOrUndef(pick("comfortMin")),
+    comfortMax: numOrUndef(pick("comfortMax")),
+    targetTemperature: target ?? null,
+    hysteresis: numOrUndef(field(row, "hysteresis")) ?? 1,
+    scene: strOrUndef(pick("scene")) ?? null,
+    reasons: Array.isArray(reasons) ? reasons.map(String) : explanation ? [explanation] : [],
+    explanation,
+    manualOverride: manual,
+    manualOverrideUntil: until ? toIso(until) : null,
+    acDeviceId: strOrUndef(field(row, "acDeviceId")),
+    lastCommand: last && typeof last === "object"
+      ? { requestId: strOrUndef(field(last, "requestId")), capability: String(field(last, "capability") ?? ""), value: field(last, "value") ?? field(last, "requestedValue") ?? null, status: String(field(last, "status") ?? ""), at: strOrUndef(field(last, "at") ?? field(last, "createdAt")), message: strOrUndef(field(last, "message")) }
+      : null,
+    evaluatedAt: evaluatedAt ? toIso(evaluatedAt) : new Date().toISOString(),
+    receivedAt: Date.now(),
+  };
+}
+
+export function toAlert(row: any): CareAlert {
+  const level = String(field(row, "level") ?? "WARN").toUpperCase();
+  return {
+    id: String(field(row, "id")),
+    type: String(field(row, "type")).toUpperCase() as CareAlert["type"],
+    level: (["URGENT", "WARN", "INFO"].includes(level) ? level : "WARN") as CareAlert["level"],
+    roomId: strOrUndef(field(row, "roomId")),
+    roomName: strOrUndef(field(row, "roomName")),
+    deviceId: strOrUndef(field(row, "deviceId")),
+    deviceName: strOrUndef(field(row, "deviceName")),
+    message: String(field(row, "message") ?? ""),
+    reason: String(field(row, "reason") ?? ""),
+    firstAt: toIso(field(row, "firstAt") ?? field(row, "createdAt")),
+    lastAt: toIso(field(row, "lastAt") ?? field(row, "updatedAt") ?? field(row, "createdAt")),
+    count: Number(field(row, "count") ?? 1) || 1,
+    status: (String(field(row, "status") ?? "OPEN").toUpperCase() as CareAlert["status"]),
+    resolvedAt: strOrUndef(field(row, "resolvedAt")) && toIso(field(row, "resolvedAt")),
+  };
+}
+
+export function toCareSettings(row: any): CareSettings {
+  const out = { ...DEFAULT_CARE_SETTINGS };
+  for (const key of Object.keys(out) as (keyof CareSettings)[]) {
+    const v = field(row, key);
+    if (v == null) continue;
+    (out as Record<string, unknown>)[key] = typeof DEFAULT_CARE_SETTINGS[key] === "number" ? Number(v) : String(v);
+  }
+  return out;
+}
+
+export function toEnvironment(row: any): EnvironmentInfo {
+  return {
+    outdoorTemperature: numOrUndef(field(row, "outdoorTemperature")),
+    season: strOrUndef(field(row, "season")),
+    lightLevel: numOrUndef(field(row, "lightLevel")),
+    simTime: strOrUndef(field(row, "simTime")) && toIso(field(row, "simTime")),
+    updatedAt: strOrUndef(field(row, "updatedAt")) && toIso(field(row, "updatedAt")),
+  };
+}

@@ -53,6 +53,14 @@ export function deviceVisual(deviceType: string | undefined, device: Device | un
       const label = Number.isFinite(t) ? `${Number(t).toFixed(1)}℃${Number.isFinite(h) ? ` · ${Math.round(Number(h))}%` : ""}` : "暂无读数";
       return { ...base, on: true, level: 1, color: "#C4B5FD", label, tone: "info" };
     }
+    case "PRESENCE": {
+      const lv = ["静止", "轻微", "走动", "剧烈"][numOr(s.activityLevel, 0)] ?? "";
+      return { ...base, on: s.presence === true, level: s.presence === true ? 1 : 0, color: "#C4B5FD", label: s.presence === true ? `有人 · ${lv}` : s.presence === false ? "无人" : "暂无读数", tone: "info" };
+    }
+    case "GAS_ALARM":
+      return s.alarm === true
+        ? { ...base, on: true, level: 1, color: "#F87171", label: "燃气报警！", tone: "offline" }
+        : { ...base, label: "燃气正常", tone: "info" };
     default:
       return { ...base, label: "在线", tone: "info" };
   }

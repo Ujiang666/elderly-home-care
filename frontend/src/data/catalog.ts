@@ -33,6 +33,10 @@ export const CAPABILITY_LABELS: Record<string, string> = {
   position: "开合度",
   temperature: "温度",
   humidity: "湿度",
+  presence: "有人",
+  activityLevel: "活动等级",
+  alarm: "燃气报警",
+  selfTest: "自检",
 };
 
 export const ENUM_LABELS: Record<string, string> = {
@@ -74,6 +78,8 @@ const SKETCH_BY_TYPE: Record<string, string> = {
   ),
   CURTAIN: svg('<path d="M6 10h52"/><path d="M10 10c4 10-4 20 0 30s-2 10 0 14"/><path d="M22 10c4 10-4 20 0 30s-2 10 0 14"/><path d="M54 10c-4 10 4 20 0 30s2 10 0 14"/><path d="M42 10c-4 10 4 20 0 30s2 10 0 14"/>'),
   SENSOR: svg('<rect x="14" y="10" width="36" height="44" rx="6"/><path d="M28 20v16"/><circle cx="28" cy="40" r="5"/><path d="M38 22h6M38 30h6M38 38h4"/>'),
+  PRESENCE: svg('<circle cx="32" cy="36" r="6"/><path d="M20 24a17 17 0 0 1 24 0M14 18a25 25 0 0 1 36 0"/><path d="M32 42v14M24 56h16"/>'),
+  GAS_ALARM: svg('<circle cx="32" cy="34" r="20"/><path d="M32 22v14"/><circle cx="32" cy="44" r="1.5"/><path d="M24 8h16"/>'),
 };
 
 const SKETCH_BY_CATEGORY: Record<string, string> = {

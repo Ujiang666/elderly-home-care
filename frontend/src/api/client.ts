@@ -2,6 +2,13 @@
 // - VITE_USE_MOCK=true（默认）：请求交给浏览器内的 MockBackend（与后端同规则），数据存 localStorage；
 // - VITE_USE_MOCK=false：走真实后端 /api（Vite 代理到 127.0.0.1:8080），HTTP Basic 认证。
 import {
+  fromScene,
+  toAlert,
+  toCareSettings,
+  toClimate,
+  toEnvironment,
+  toScene,
+  toSceneExecution,
   isServerId,
   toIso,
   parseJson,
@@ -19,16 +26,21 @@ import {
   type RoomLayoutJson,
 } from "./adapter";
 import { MockBackend } from "./mockBackend";
-import type { CommandResult, CommandStatus, Device, HouseData, Layout, Role, RoomSample, Session } from "../types";
+import { MockWorld } from "./mockWorld";
+import type { CareAlert, CareSettings, ClimateStatus, CommandResult, CommandStatus, Device, EnvironmentInfo, HouseData, Layout, Role, RoomSample, Scene, SceneExecution, Session } from "../types";
 
 const USE_MOCK = (import.meta.env.VITE_USE_MOCK ?? "true") !== "false";
-const MOCK_KEY = "ehc.mock-backend.v2";
+// v3：第 14 周加了场景、提醒、人体存在 / 燃气设备，旧数据不兼容
+const MOCK_KEY = "ehc.mock-backend.v3";
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
     super(message);
   }
 }
+/** 后端还没提供这个接口（第 14 周后端分支未合并时）：页面显示提示，不当作错误 */
+export const isMissingApi = (e: unknown) => e instanceof ApiError && (e.status === 404 || e.status === 405) && /接口不存在|Not Found|No static resource|请求的数据不存在|HTTP 40[45]/i.test(e.message);
+
 /** 并发修改：别人已经保存了更新的版本（需求规格 UC-F1 E5 / UC-F3 E5） */
 export class ConflictError extends ApiError {
   constructor(message = "数据已被他人修改，请刷新后再保存") {
@@ -40,6 +52,12 @@ export class ConflictError extends ApiError {
 let auth: { username: string; password: string } | null = null;
 
 let mock: MockBackend | null = null;
+let world: MockWorld | null = null;
+function mockWorld() {
+  world ??= new MockWorld();
+  return world;
+}
+const worldHandle = (method: string, path: string, body: unknown, user: string) => mockBackend().handle(method, path, body, user);
 function mockBackend() {
   if (!mock) {
     mock = new MockBackend({
@@ -105,6 +123,7 @@ function errorText(status: number, body: unknown): string {
 // ---------------- 业务接口 ----------------
 const COMMAND_POLL_MS = 500;
 const COMMAND_WAIT_MS = 30_000; // 后端 10 s 超时 × 最多 2 次 + 余量
+const SCENE_WAIT_MS = 60_000;
 
 const enc = encodeURIComponent;
 
@@ -336,18 +355,95 @@ export const api = {
     if (USE_MOCK) mockBackend().reset();
   },
 
-  /** 仅 mock：页面内代替“设备模拟器”上报两处温湿度，便于演示老人视图 */
+  /** 仅 mock：页面内的简化模拟器（mockWorld.ts）上报温湿度、人体存在、燃气和室外环境 */
   mockSensorTick() {
     if (!USE_MOCK) return;
-    const t = Date.now() / 60000;
-    const post = (sensorId: number, base: number, phase: number) =>
-      mockBackend().handle(
-        "POST",
-        `/api/sensors/${sensorId}/samples`,
-        { temperature: Math.round((base + Math.sin(t + phase) * 0.6) * 10) / 10, humidity: Math.round(50 + Math.cos(t + phase) * 5) },
-        "simulator",
-      );
-    post(3, 18.6, 0); // 主卧
-    post(4, 21.2, 1.7); // 客厅
+    mockWorld().tick(worldHandle);
+  },
+
+  /** 仅 mock：触发演示预设 / 推进模拟时间（真实联调请用模拟器控制台 http://127.0.0.1:5180） */
+  mockPreset(id: string) {
+    if (!USE_MOCK) throw new Error("只有 mock 模式可用，联调请用模拟器控制台");
+    return mockWorld().preset(worldHandle, id);
+  },
+  mockAdvance(minutes: number) {
+    if (!USE_MOCK) throw new Error("只有 mock 模式可用，联调请用模拟器控制台");
+    mockWorld().advance(worldHandle, minutes);
+  },
+  mockStatus() {
+    return USE_MOCK ? mockWorld().status() : null;
+  },
+
+  // ======================= 第 14 周 =======================
+  // 字段约定见 任务与文档/06-第14周接口约定.md；后端没合并前真实模式下这些接口返回 404，页面会提示“后端尚未提供”。
+
+  async listScenes(): Promise<Scene[]> {
+    return (await request<any[]>("GET", "/scenes")).map(toScene);
+  },
+  async saveScene(scene: Omit<Scene, "id" | "code" | "builtin"> & { id?: string }): Promise<Scene> {
+    const body = fromScene(scene);
+    const row = scene.id ? await request<any>("PUT", `/scenes/${enc(scene.id)}`, body) : await request<any>("POST", "/scenes", body);
+    return toScene(row);
+  },
+  async deleteScene(id: string) {
+    await request("DELETE", `/scenes/${enc(id)}`);
+  },
+  async setSceneEnabled(id: string, enabled: boolean): Promise<Scene> {
+    return toScene(await request<any>("PUT", `/scenes/${enc(id)}/enabled`, { enabled }));
+  },
+  /**
+   * 一键执行：POST 返回执行记录（RUNNING），之后每 0.5 s 读取一次直到结束，逐条回调进度。
+   * 最长等 60 s（含动作延时）；超过后返回当前进度，后端仍会继续执行。
+   */
+  async executeScene(id: string, onProgress?: (e: SceneExecution) => void): Promise<SceneExecution> {
+    let exe = toSceneExecution(await request<any>("POST", `/scenes/${enc(id)}/execute`, {}));
+    onProgress?.(exe);
+    const started = Date.now();
+    while (exe.status === "RUNNING" && Date.now() - started < SCENE_WAIT_MS) {
+      await delay(COMMAND_POLL_MS);
+      exe = toSceneExecution(await request<any>("GET", `/scene-executions/${enc(exe.executionId)}`));
+      onProgress?.(exe);
+    }
+    return exe;
+  },
+  async getSceneExecution(executionId: string): Promise<SceneExecution> {
+    return toSceneExecution(await request<any>("GET", `/scene-executions/${enc(executionId)}`));
+  },
+  async sceneExecutions(id: string): Promise<SceneExecution[]> {
+    return (await request<any[]>("GET", `/scenes/${enc(id)}/executions`)).map(toSceneExecution);
+  },
+
+  async climate(roomId: string): Promise<ClimateStatus> {
+    return toClimate(roomId, await request<any>("GET", `/rooms/${enc(roomId)}/temperature-advice`));
+  },
+  /** 手动接管 / 恢复自动控制；minutes 不传则用后端默认接管时长 */
+  async setManualOverride(roomId: string, manualOverride: boolean, minutes?: number) {
+    return request<any>("PUT", `/rooms/${enc(roomId)}/manual-override`, minutes == null ? { manualOverride } : { manualOverride, minutes });
+  },
+  async setComfort(roomId: string, minTemperature: number, maxTemperature: number) {
+    return request<any>("PUT", `/rooms/${enc(roomId)}/comfort`, { minTemperature, maxTemperature });
+  },
+  async environment(): Promise<EnvironmentInfo> {
+    return toEnvironment(await request<any>("GET", "/environment"));
+  },
+  async careSettings(): Promise<CareSettings> {
+    return toCareSettings(await request<any>("GET", "/care-settings"));
+  },
+  async saveCareSettings(s: CareSettings): Promise<CareSettings> {
+    return toCareSettings(await request<any>("PUT", "/care-settings", s));
+  },
+  async alerts(status: "open" | "all" = "all"): Promise<CareAlert[]> {
+    return (await request<any[]>("GET", `/alerts?status=${status}`)).map(toAlert);
+  },
+  async readAlert(id: string) {
+    await request("PUT", `/alerts/${enc(id)}/read`, {});
+  },
+  /** 房间温湿度历史（最近 100 条，旧 → 新），温度关怀页的趋势图用 */
+  async roomSamples(roomId: string) {
+    const rows = await request<any[]>("GET", `/rooms/${enc(roomId)}/samples`);
+    return rows
+      .map((r) => ({ time: Date.parse(toIso(r.sampledAt)), temperature: Number(r.temperature), humidity: Number(r.humidity) }))
+      .filter((r) => Number.isFinite(r.time))
+      .sort((a, b) => a.time - b.time);
   },
 };

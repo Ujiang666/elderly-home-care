@@ -4,6 +4,8 @@
 //   2. 联调前的契约自测（tools/contract-stub）：在 Node 里包一层 HTTP，让设备模拟器先跑通。
 // 它不是真后端，验收和测试报告必须以 Spring Boot 后端为准。
 // 若后端接口改动，请同步修改这里，否则 mock 演示会与真实行为不一致。
+// 第 14 周（场景 / 温控策略 / 照明 / 提醒）的部分在 mockCare.ts，接口约定见 任务与文档/06-第14周接口约定.md。
+import { CareHttpError, DEFAULT_SETTINGS, MockCare, seedCare, seedScenes } from "./mockCare";
 
 export type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
 type Row = Record<string, any>;
@@ -23,6 +25,8 @@ export interface MockOptions {
   maxAttempts?: number;
   /** 是否带演示布局（默认 true）。契约自测时设为 false，与真实后端首次启动一致：只有房间和设备 */
   demoLayout?: boolean;
+  /** 场景相邻两条动作的最小间隔（毫秒），让页面能看到逐条进度；契约自测设 0 */
+  sceneStepGapMs?: number;
 }
 
 class HttpError extends Error {
@@ -48,11 +52,15 @@ const DEVICE_TYPES: Record<string, Row> = {
     power: { type: "boolean", writable: true },
     fanSpeed: { type: "enum", values: ["AUTO","LOW","MEDIUM","HIGH"], writable: true },
     targetTemperature: { type: "number", min: 16, max: 30, unit: "℃", writable: true },
-    mode: { type: "enum", values: ["COOL", "HEAT", "AUTO"], writable: true },
+    // 第 14 周提议：增加 DRY（除湿），见 06 接口约定
+    mode: { type: "enum", values: ["COOL", "HEAT", "AUTO", "DRY"], writable: true },
   },
   LIGHT: { colorTemperature: {type:"number", min:2700, max:6500, unit:"K", writable:true}, power: { type: "boolean", writable: true }, brightness: { type: "number", min: 0, max: 100, unit: "%", writable: true } },
   CURTAIN: { position: { type: "number", min: 0, max: 100, unit: "%", writable: true } },
   SENSOR: { temperature: { type: "number", unit: "℃", writable: false }, humidity: { type: "number", unit: "%", writable: false } },
+  // 第 14 周提议的两类新设备（需求规格 表 2-4）
+  PRESENCE: { presence: { type: "boolean", writable: false }, activityLevel: { type: "number", min: 0, max: 3, unit: "级", writable: false } },
+  GAS_ALARM: { alarm: { type: "boolean", writable: false }, selfTest: { type: "boolean", writable: true } },
 };
 
 const FURNITURE_TYPES: Row[] = [
@@ -64,6 +72,8 @@ const FURNITURE_TYPES: Row[] = [
   ["LIGHT", "灯", "设备", 30, 30, "LIGHT"],
   ["CURTAIN", "窗帘", "设备", 140, 20, "CURTAIN"],
   ["SENSOR", "温湿度传感器", "设备", 20, 20, "SENSOR"],
+  ["PRESENCE", "人体存在传感器", "设备", 20, 20, "PRESENCE"],
+  ["GAS_ALARM", "燃气报警器", "设备", 20, 20, "GAS_ALARM"],
 ].map(([code, name, category, defaultWidth, defaultHeight, deviceType]) => ({ code, name, category, defaultWidth, defaultHeight, deviceType }));
 
 interface Db {
@@ -79,6 +89,12 @@ interface Db {
   environment: Row;
   comfort: Row[];
   activities: Row[];
+  // 第 14 周
+  scenes: Row[];
+  executions: Row[];
+  alerts: Row[];
+  careSettings: Row;
+  care: Row;
 }
 
 const now = () => new Date().toISOString();
@@ -98,8 +114,13 @@ function seed(demoLayout = true): Db {
     history: [],
     samples: [],
     environment: { id: 1, outdoorTemperature: 20, season: "SPRING", lightLevel: 50, updatedAt: now() },
-    comfort: [1, 2].map((roomId) => ({ roomId, minTemperature: 22, maxTemperature: 26, manualOverride: false })),
+    comfort: [1, 2].map((roomId) => ({ roomId, minTemperature: 22, maxTemperature: 26, manualOverride: false, manualOverrideUntil: null })),
     activities: [],
+    scenes: seedScenes(),
+    executions: [],
+    alerts: [],
+    careSettings: { ...DEFAULT_SETTINGS },
+    care: seedCare(),
   };
   // 与 SeedData.java 相同的 13 台设备和插入顺序（ID 1～13）
   const add = (roomId: number, type: string, name: string, state: Row) =>
@@ -118,6 +139,10 @@ function seed(demoLayout = true): Db {
   add(2, "CURTAIN", "客厅窗帘", { position: 0 });
   add(2, "CURTAIN", "阳台窗帘", { position: 0 });
   add(2, "LIGHT", "厨房灯", { power: false, brightness: 50 });
+  // 第 14 周提议新增（ID 14～16）：两台人体存在传感器、一台燃气报警器（基线没有厨房房间，放在客厅）
+  add(1, "PRESENCE", "主卧人体存在传感器", {});
+  add(2, "PRESENCE", "客厅人体存在传感器", {});
+  add(2, "GAS_ALARM", "厨房燃气报警器", { alarm: false, selfTest: false });
   if (!demoLayout) return db;
 
   // 与 simulator/scripts/seed-demo.mjs 相同的演示布局，mock 模式一打开就能看到完整户型
@@ -139,6 +164,7 @@ function seed(demoLayout = true): Db {
     [1, "LIGHT", "床头灯", 520, 380],
     [1, "CURTAIN", "主卧窗帘", 630, 20],
     [1, "SENSOR", "主卧温湿度传感器", 760, 290],
+    [1, "PRESENCE", "主卧人体存在传感器", 760, 120],
     [2, "SOFA", "三人沙发", 400, 560, 200, 90],
     [2, "TABLE", "餐桌", 100, 330, 120, 80],
     [2, "AC", "客厅空调", 455, 20],
@@ -149,6 +175,8 @@ function seed(demoLayout = true): Db {
     [2, "CURTAIN", "客厅窗帘", 430, 670],
     [2, "CURTAIN", "阳台窗帘", 830, 20],
     [2, "SENSOR", "客厅温湿度传感器", 960, 290],
+    [2, "PRESENCE", "客厅人体存在传感器", 960, 120],
+    [2, "GAS_ALARM", "厨房燃气报警器", 960, 560],
   ];
   for (const [roomId, type, name, x, y, w, h] of demo) {
     const ft = db.furnitureTypes.find((t) => t.code === type)!;
@@ -181,9 +209,15 @@ function whole(v: unknown, field: string): number {
 
 export class MockBackend {
   private db: Db;
+  private care: MockCare;
+  private actorName = "";
+  private actorRole = "";
   constructor(private opts: MockOptions) {
     const text = opts.load?.();
     this.db = text ? (JSON.parse(text) as Db) : seed(opts.demoLayout !== false);
+    // 第 13 周存下的 mock 数据没有第 14 周的表：整体重建
+    if (text && !Array.isArray(this.db.scenes)) this.db = seed(opts.demoLayout !== false);
+    this.care = this.createCare();
     if (text) {
       this.db.deviceTypes.AC.fanSpeed ??= DEVICE_TYPES.AC.fanSpeed;
       this.db.deviceTypes.LIGHT.colorTemperature ??= DEVICE_TYPES.LIGHT.colorTemperature;
@@ -195,6 +229,30 @@ export class MockBackend {
   reset() {
     this.db = seed(this.opts.demoLayout !== false);
     this.persist();
+  }
+
+  private createCare() {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    const self = this;
+    return new MockCare(
+      {
+        get db() {
+          return self.db as unknown as Row;
+        },
+        device: (id) => self.device(id),
+        room: (id) => self.room(id),
+        submit: (id, body, source) => self.submit(id, body, source),
+        command: (id) => self.command(id),
+        validateCommand: (d, k, v) => self.validateCommand(d, k, v),
+        capabilities: (type) => self.db.deviceTypes[type],
+      },
+      { stepGapMs: this.opts.sceneStepGapMs ?? 350 },
+    );
+  }
+
+  /** 契约自测 / 调试用：当前模拟时钟 */
+  simNow() {
+    return this.care.simNow();
   }
 
   private persist() {
@@ -213,6 +271,8 @@ export class MockBackend {
       const url = new URL(rawPath, "http://x");
       const path = url.pathname.replace(/^\/api/, "");
       const user = username ? USERS[username] : undefined;
+      this.actorName = username ?? "";
+      this.actorRole = user?.role ?? "";
       if (path !== "/health") {
         if (!user) throw new HttpError(401, "未登录");
         this.authorize(method, path, user.role);
@@ -225,7 +285,7 @@ export class MockBackend {
       this.persist();
       return { status: 200, body: res };
     } catch (e) {
-      const status = e instanceof HttpError ? e.status : 500;
+      const status = e instanceof HttpError || e instanceof CareHttpError ? e.status : 500;
       const message = e instanceof Error ? e.message : "服务器错误";
       return { status, body: { error: message, status } };
     }
@@ -237,7 +297,11 @@ export class MockBackend {
     const need = (r: string) => {
       if (role !== r) throw new HttpError(403, "无权限");
     };
-    if (m(/^\/commands\/pending$/) || m(/^\/commands\/[^/]+\/(claim|report|timeout)$/) || m(/^\/sensors\/[^/]+\/samples$/) || m(/^\/devices\/[^/]+\/online$/)) return need("SIMULATOR");
+    if (m(/^\/commands\/pending$/) || m(/^\/commands\/[^/]+\/(claim|report|timeout)$/) || m(/^\/sensors\/[^/]+\/(samples|presence|gas)$/) || m(/^\/devices\/[^/]+\/online$/)) return need("SIMULATOR");
+    // 第 14 周：场景配置与阈值只有子女能改；执行场景、接管、读提醒老人和子女都可以
+    if (method === "POST" && m(/^\/scenes$/)) return need("CHILD");
+    if ((method === "PUT" || method === "DELETE") && m(/^\/scenes\/[^/]+(\/enabled)?$/)) return need("CHILD");
+    if (method === "PUT" && m(/^\/care-settings$/)) return need("CHILD");
     if (m(/^\/users$/)) return need("CHILD");
     if (method === "PUT" && m(/^\/environment$/)) return need("SIMULATOR");
     if (method === "POST" && (m(/^\/(rooms|furniture-types|device-types|devices|furniture)$/) || m(/^\/rooms\/[^/]+\/furniture\/import(\.csv)?$/))) return need("CHILD");
@@ -349,10 +413,29 @@ export class MockBackend {
     if (is("GET", /^\/environment$/)) return db.environment;
     if (is("PUT", /^\/environment$/)) return this.setEnvironment(body);
     if (is("GET", /^\/rooms\/(\d+)\/comfort$/)) return this.comfort(+p![1]);
-    if (is("PUT", /^\/rooms\/(\d+)\/manual-override$/)) {
-      if (typeof body?.manualOverride !== "boolean") throw bad("manualOverride 必须是布尔值");
-      return Object.assign(this.comfort(+p![1]), { manualOverride: body.manualOverride });
+    if (is("PUT", /^\/rooms\/(\d+)\/comfort$/)) {
+      const c = this.comfort(+p![1]);
+      const min = decimal(body?.minTemperature, "minTemperature"), max = decimal(body?.maxTemperature, "maxTemperature");
+      if (min < 16 || max > 30 || min >= max) throw bad("舒适区间须在16到30℃内，且下限小于上限");
+      return Object.assign(c, { minTemperature: min, maxTemperature: max });
     }
+    // ---- 第 14 周 ----
+    if (is("PUT", /^\/rooms\/(\d+)\/manual-override$/)) return this.care.manualOverride(+p![1], body);
+    if (is("GET", /^\/rooms\/(\d+)\/temperature-advice$/)) return this.care.advice(+p![1]);
+    if (is("POST", /^\/sensors\/(\d+)\/presence$/)) return this.care.presence(+p![1], body);
+    if (is("POST", /^\/sensors\/(\d+)\/gas$/)) return this.care.gas(+p![1], body);
+    if (is("GET", /^\/care-settings$/)) return this.db.careSettings;
+    if (is("PUT", /^\/care-settings$/)) return this.care.setSettings(body ?? {});
+    if (is("GET", /^\/alerts$/)) return this.care.listAlerts(this.actorRole, this.actorName, q.get("status"));
+    if (is("PUT", /^\/alerts\/(\d+)\/read$/)) return this.care.readAlert(+p![1], this.actorRole, this.actorName);
+    if (is("GET", /^\/scenes$/)) return this.care.listScenes();
+    if (is("POST", /^\/scenes$/)) return this.care.saveScene(null, body);
+    if (is("PUT", /^\/scenes\/(\d+)$/)) return this.care.saveScene(+p![1], body);
+    if (is("DELETE", /^\/scenes\/(\d+)$/)) return this.care.deleteScene(+p![1]);
+    if (is("PUT", /^\/scenes\/(\d+)\/enabled$/)) return this.care.setEnabled(+p![1], body);
+    if (is("POST", /^\/scenes\/(\d+)\/execute$/)) return this.care.publicExecution(this.care.execute(+p![1], "MANUAL", this.actorName));
+    if (is("GET", /^\/scenes\/(\d+)\/executions$/)) return this.care.sceneExecutions(+p![1]);
+    if (is("GET", /^\/scene-executions\/([^/]+)$/)) return this.care.getExecution(p![1]);
     throw new HttpError(404, `接口不存在：${method} /api${path}`);
   }
 
@@ -509,13 +592,13 @@ export class MockBackend {
         throw bad(`${key}的数据类型无效`);
     }
   }
-  private validateCommand(device: Row, key: string, value: unknown) {
+  validateCommand(device: Row, key: string, value: unknown) {
     const cap = this.capability(device.type, key);
     if (cap.writable === false) throw bad("传感器能力只读");
     this.validateValue(cap, key, value);
   }
 
-  private submit(deviceId: number, body: any) {
+  private submit(deviceId: number, body: any, source = "USER") {
     const device = this.device(deviceId);
     if (device.online !== true) throw new HttpError(409, "设备离线");
     const key = name(body?.capability, "capability");
@@ -532,8 +615,10 @@ export class MockBackend {
       updatedAt: now(),
       attempt: 0,
       order: ++this.db.seq,
+      source,
     };
     this.db.commands.push(c);
+    if (source === "USER" && (this.actorRole === "ELDER" || this.actorRole === "CHILD")) this.care.onUserCommand(device);
     if (this.opts.autoExecute) {
       // 页面内的简易“设备”：领取后立即按请求值回报成功
       this.claim(c.requestId);
@@ -546,6 +631,21 @@ export class MockBackend {
     void attempt;
     void order;
     return rest;
+  }
+
+  /** 页面内“模拟设备”（autoExecute）用：领取并按请求值回报成功 */
+  private autoRun() {
+    if (!this.opts.autoExecute) return;
+    for (const c of this.db.commands) {
+      if (c.status !== "PENDING") continue;
+      const device = this.db.devices.find((d) => d.id === c.deviceId);
+      if (!device || device.online !== true) continue;
+      const cap = this.db.deviceTypes[device.type]?.[c.capability];
+      const raw = c.requestedValue;
+      const value = cap?.type === "boolean" ? raw === "true" : cap?.type === "number" ? Number(raw) : raw;
+      this.claim(c.requestId);
+      this.report(c.requestId, { status: "SUCCESS", actualValue: value, attempt: c.attempt });
+    }
   }
 
   private claim(id: string) {
@@ -580,6 +680,12 @@ export class MockBackend {
 
   /** CommandScheduler.expireCommands 复刻：领取后超时未回报 → 重试一次，再超时 → TIMEOUT */
   tick() {
+    this.tickCommands();
+    this.care.tick();
+    this.autoRun();
+  }
+
+  private tickCommands() {
     const limit = this.opts.commandTimeoutMs ?? 10_000;
     const maxAttempts = this.opts.maxAttempts ?? 2;
     const t = Date.now();
@@ -591,6 +697,7 @@ export class MockBackend {
   }
 
   private sample(sensorId: number, body: any) {
+    this.care.updateClock(body?.simTime);
     const d = this.db.devices.find((x) => x.id === sensorId);
     if (!d) throw new HttpError(404, "传感器不存在");
     if (d.type !== "SENSOR") throw bad("仅传感器可上报环境采样");
@@ -610,7 +717,8 @@ export class MockBackend {
     if (!["SPRING", "SUMMER", "AUTUMN", "WINTER"].includes(season)) throw bad("季节须为 SPRING/SUMMER/AUTUMN/WINTER");
     const light = int(body.lightLevel, "lightLevel");
     if (light < 0 || light > 100) throw bad("光照须在 0 到 100 之间");
-    Object.assign(this.db.environment, { outdoorTemperature: outdoor, season, lightLevel: light, updatedAt: now() });
+    this.care.updateClock(body?.simTime);
+    Object.assign(this.db.environment, { outdoorTemperature: outdoor, season, lightLevel: light, updatedAt: now() }, typeof body?.simTime === "string" ? { simTime: body.simTime } : {});
     return this.db.environment;
   }
 }

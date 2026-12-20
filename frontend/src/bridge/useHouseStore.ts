@@ -4,7 +4,7 @@
 import { create } from "zustand";
 import type { LayoutProblem } from "../api/adapter";
 import type { ListFilter } from "../components/ItemList";
-import type { CommandStatus, Device, FurnitureType, Role, RoomSample, Session } from "../types";
+import type { CareAlert, CareSettings, ClimateStatus, CommandStatus, Device, EnvironmentInfo, FurnitureType, Role, RoomSample, Scene, SceneExecution, Session } from "../types";
 
 export interface Toast {
   text: string;
@@ -18,7 +18,7 @@ export interface CommandView {
   message: string;
 }
 
-export type RightTab = "inspect" | "list" | "care";
+export type RightTab = "inspect" | "list" | "scene" | "care" | "alerts";
 
 export interface HouseState {
   session: Session | null;
@@ -44,6 +44,18 @@ export interface HouseState {
   loginOpen: boolean;
   loginRole: Role;
   loginError: string | null;
+  // ---- 第 14 周 ----
+  /** 各房间温控决策（GET /rooms/{id}/temperature-advice） */
+  climate: Record<string, ClimateStatus>;
+  environment: EnvironmentInfo | null;
+  alerts: CareAlert[];
+  scenes: Scene[];
+  /** 最近一次（或正在进行的）场景执行 */
+  sceneRun: SceneExecution | null;
+  sceneBusy: string | null;
+  careSettings: CareSettings | null;
+  /** 后端还没提供的功能：key → 提示文字（第 14 周后端分支合并前） */
+  missing: Record<string, string>;
   set: (patch: Partial<HouseState>) => void;
   notify: (text: string, kind?: Toast["kind"]) => void;
 }
@@ -72,6 +84,14 @@ export const useHouseStore = create<HouseState>((set) => ({
   loginOpen: false,
   loginRole: "child",
   loginError: null,
+  climate: {},
+  environment: null,
+  alerts: [],
+  scenes: [],
+  sceneRun: null,
+  sceneBusy: null,
+  careSettings: null,
+  missing: {},
   set: (patch) => set(patch),
   notify: (text, kind = "info") => {
     set({ toast: { text, kind } });
