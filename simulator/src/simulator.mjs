@@ -3,10 +3,14 @@
 //   采样：主卧、客厅两台温湿度传感器各自按本房间模型独立上报 POST /sensors/{id}/samples
 //   环境：室外温度/季节/光照 PUT /environment（不计入 13 台设备）
 //   故障：可按设备注入 离线 / 失败 / 超时 / 慢响应，次数可限定
+//   第 14 周：人体存在 POST /sensors/{id}/presence、燃气报警 POST /sensors/{id}/gas、
+//            可重复预设（presets.mjs）、推进/跳转模拟时间（所有上报都带 simTime）
 // 模拟器从不直接改网页，也不直接改设备状态：一切经后端接口记录，网页再从后端读取。
+import { ActivityModel, GasModel, roomKind } from "./activity.mjs";
 import { BackendError, createClient } from "./backend.mjs";
 import { Environment, RoomClimate, mulberry32 } from "./climate.mjs";
 import { INITIAL_OVERRIDES, INITIAL_STATES } from "./config.mjs";
+import { PRESETS, findPreset } from "./presets.mjs";
 
 export const FAULT_MODES = ["none", "fail", "timeout", "slow", "offline"];
 
@@ -24,7 +28,12 @@ export class Simulator {
     this.capabilities = new Map(); // 设备类型 → 能力定义
     this.inFlight = new Set();
     this.sampleSeq = 0;
-    this.stats = { claimed: 0, success: 0, failed: 0, ignored: 0, samples: 0, sampleErrors: 0, envUpdates: 0, lastError: null };
+    this.activity = new ActivityModel(this.env, config.seed);
+    this.gas = new GasModel();
+    /** 后端尚未提供的接口（404/405）：只记一次日志，接口上线后自动恢复 */
+    this.missing = new Map();
+    this.lastPreset = null;
+    this.stats = { claimed: 0, success: 0, failed: 0, ignored: 0, samples: 0, sampleErrors: 0, envUpdates: 0, presence: 0, gas: 0, eventErrors: 0, lastError: null };
     this.timers = [];
     this.connected = false;
   }
@@ -61,6 +70,12 @@ export class Simulator {
     for (const [id, roomId] of this.config.acs) {
       if (!this.devices.has(id)) this.devices.set(id, { id, name: `空调${id}`, type: "AC", roomId, roomName: roomId, online: true, state: { ...INITIAL_STATES.AC }, fault: { mode: "none", remaining: null } });
     }
+    for (const [id, roomId] of this.config.presence ?? []) {
+      if (!this.devices.has(id)) this.devices.set(id, { id, name: `人体存在传感器${id}`, type: "PRESENCE", roomId, roomName: roomId, online: true, state: {}, fault: { mode: "none", remaining: null } });
+    }
+    for (const [id, roomId] of this.config.gas ?? []) {
+      if (!this.devices.has(id)) this.devices.set(id, { id, name: `燃气报警器${id}`, type: "GAS_ALARM", roomId, roomName: roomId, online: true, state: {}, fault: { mode: "none", remaining: null } });
+    }
     // 每个有传感器的房间一个独立气候模型；第二个房间初始偏暖 1.5℃，便于区分两处读数
     let i = 0;
     for (const d of this.devices.values()) {
@@ -69,7 +84,46 @@ export class Simulator {
         i++;
       }
     }
+    this.setupActivity();
     for (const [id, mode] of this.config.faults) await this.setFault(id, mode, null);
+  }
+
+  /**
+   * 人体存在 / 燃气：后端有 PRESENCE、GAS_ALARM 设备就用真实设备 ID 上报；
+   * 还没有（第 13 周基线）时建“本地虚拟设备”，只在控制台显示、不上报，日志提示一次。
+   */
+  setupActivity() {
+    const roomIds = new Set([...this.rooms.keys()]);
+    for (const d of this.devices.values()) if (d.type === "PRESENCE") roomIds.add(d.roomId);
+    let index = 0;
+    for (const roomId of roomIds) {
+      const name = this.rooms.get(roomId)?.name ?? [...this.devices.values()].find((d) => d.roomId === roomId)?.roomName ?? roomId;
+      let kind = roomKind(name);
+      // 静态映射时只知道房间 ID：按种子数据约定，第一个是主卧、第二个是客厅
+      if (kind === "other" && /^\d+$/.test(String(name))) kind = index === 0 ? "bedroom" : index === 1 ? "living" : "other";
+      if (!this.activity.rooms.has(roomId)) this.activity.addRoom(roomId, name, kind);
+      index++;
+      const real = [...this.devices.values()].some((d) => d.type === "PRESENCE" && d.roomId === roomId && !d.virtual);
+      const vid = `v-presence-${roomId}`;
+      if (!real && !this.devices.has(vid)) {
+        this.devices.set(vid, { id: vid, name: `${name}人体存在（本地）`, type: "PRESENCE", roomId, roomName: name, online: true, virtual: true, state: {}, fault: { mode: "none", remaining: null } });
+      }
+      if (real) this.devices.delete(vid);
+    }
+    const realGas = [...this.devices.values()].some((d) => d.type === "GAS_ALARM" && !d.virtual);
+    if (!realGas && !this.devices.has("v-gas")) {
+      const living = [...this.activity.rooms.values()].find((r) => r.kind === "living") ?? [...this.activity.rooms.values()][0];
+      this.devices.set("v-gas", { id: "v-gas", name: "燃气报警器（本地）", type: "GAS_ALARM", roomId: living?.roomId ?? "?", roomName: living?.name ?? "?", online: true, virtual: true, state: { alarm: false }, fault: { mode: "none", remaining: null } });
+    }
+    if (realGas) this.devices.delete("v-gas");
+    const virtual = [...this.devices.values()].filter((d) => d.virtual);
+    if (virtual.length) this.once("virtual", `后端还没有 ${[...new Set(virtual.map((d) => d.type))].join("、")} 设备，人体活动/燃气只在本地模拟、不上报（第 14 周后端加上设备后自动改为上报）`);
+  }
+
+  once(key, text, level = "warn") {
+    if (this.missing.get(key) === text) return;
+    this.missing.set(key, text);
+    this.log(text, level);
   }
 
   async start() {
@@ -90,8 +144,11 @@ export class Simulator {
     loop(() => this.pollCommands(), this.config.pollMs);
     loop(() => this.sampleAll(), this.config.sampleMs);
     loop(() => this.pushEnvironment(), this.config.envMs);
+    loop(() => this.reportActivity(), this.config.activityMs ?? 2000);
+    loop(() => this.reportGas(), this.config.sampleMs);
     await this.pushEnvironment();
     await this.sampleAll();
+    await this.reportActivity();
   }
 
   stop() {
@@ -220,6 +277,12 @@ export class Simulator {
 
   async setOnline(id, online) {
     const d = this.device(id);
+    if (d.virtual) {
+      d.online = online;
+      if (online && d.fault.mode === "offline") d.fault = { mode: "none", remaining: null };
+      this.log(`本地设备 ${d.name} → ${online ? "在线" : "离线"}`, online ? "info" : "warn");
+      return;
+    }
     try {
       await this.api.put(`/devices/${encodeURIComponent(id)}/online`, { online });
       d.online = online;
@@ -237,12 +300,11 @@ export class Simulator {
       if (d.type !== "SENSOR") continue;
       const room = this.rooms.get(d.roomId);
       if (!room) continue;
-      const ac = [...this.devices.values()].find((x) => x.type === "AC" && x.roomId === d.roomId && x.online);
-      const reading = room.step(ac?.state ?? null);
+      const reading = room.step(this.roomAc(d.roomId));
       if (!d.online || d.fault.mode === "offline") continue;
       const sampleId = `S-${d.id}-${String(++this.sampleSeq).padStart(6, "0")}`;
       try {
-        await this.api.post(`/sensors/${encodeURIComponent(d.id)}/samples`, { ...reading, sampleId });
+        await this.api.post(`/sensors/${encodeURIComponent(d.id)}/samples`, { ...reading, sampleId, simTime: this.env.now().toISOString() });
         this.stats.samples++;
         d.state = reading;
         if (!this.config.quiet) this.log(`[${sampleId}] ${room.name} ${reading.temperature}℃ ${reading.humidity}%`, "debug");
@@ -251,6 +313,138 @@ export class Simulator {
         this.log(`[${sampleId}] ${room.name} 采样上报失败：${e.message}`, "error");
       }
     }
+  }
+
+  /** 后端还没实现的接口（404/405）不算错误，只提示一次；其它错误照常记录 */
+  eventError(kind, d, e) {
+    if (e instanceof BackendError && (e.status === 404 || e.status === 405)) {
+      this.once(`missing-${kind}`, `后端还没有 ${kind} 上报接口（${e.message}），先只在本地模拟；后端第 14 周接口合并后自动生效`);
+      return;
+    }
+    this.stats.eventErrors++;
+    this.once(`err-${kind}-${d.id}`, `${d.name}(#${d.id}) ${kind} 上报失败：${e.message}`, "error");
+  }
+
+  /** 人体存在：每个房间按模型上报 presence / activityLevel（默认每 2 s，即 ×30 时每模拟分钟一次） */
+  async reportActivity() {
+    const simTime = this.env.now().toISOString();
+    for (const d of this.devices.values()) {
+      if (d.type !== "PRESENCE") continue;
+      const st = this.activity.state(d.roomId);
+      if (!st) continue;
+      const changed = d.state.presence !== st.presence || d.state.activityLevel !== st.activityLevel;
+      d.state = { presence: st.presence, activityLevel: st.activityLevel };
+      if (changed) this.log(`${d.roomName} 人体存在 → ${st.presence ? `有人，活动 ${st.activityLevel} 级` : "无人"}（${st.source}）`);
+      if (d.virtual || !d.online || d.fault.mode === "offline") continue;
+      const sampleId = `P-${d.id}-${String(++this.sampleSeq).padStart(6, "0")}`;
+      try {
+        await this.api.post(`/sensors/${encodeURIComponent(d.id)}/presence`, { presence: st.presence, activityLevel: st.activityLevel, sampleId, simTime });
+        this.stats.presence++;
+        this.missing.delete("missing-presence");
+      } catch (e) {
+        this.eventError("presence", d, e);
+      }
+    }
+  }
+
+  /** 燃气报警：报警期间每个采样周期都上报（后端负责去重，持续异常不重复提醒） */
+  async reportGas() {
+    const simTime = this.env.now().toISOString();
+    for (const d of this.devices.values()) {
+      if (d.type !== "GAS_ALARM") continue;
+      const changed = d.state.alarm !== this.gas.alarm;
+      d.state = { ...d.state, alarm: this.gas.alarm };
+      if (changed) this.log(`${d.name} → ${this.gas.alarm ? "报警！" : "正常"}`, this.gas.alarm ? "warn" : "info");
+      if (d.virtual || !d.online || d.fault.mode === "offline") continue;
+      const sampleId = `G-${d.id}-${String(++this.sampleSeq).padStart(6, "0")}`;
+      try {
+        await this.api.post(`/sensors/${encodeURIComponent(d.id)}/gas`, { alarm: this.gas.alarm, sampleId, simTime });
+        this.stats.gas++;
+        this.missing.delete("missing-gas");
+      } catch (e) {
+        this.eventError("gas", d, e);
+      }
+    }
+  }
+
+  clockText() {
+    return this.env.now().toLocaleString("zh-CN", { hour12: false, month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+  }
+
+  /**
+   * 推进模拟时间：按 1 模拟分钟一步推进时钟和每个房间的温湿度（空调按当前实际状态参与），
+   * 然后立刻上报环境、采样、人体存在和燃气，让后端按新的 simTime 计算计时规则。
+   */
+  async advance(minutes) {
+    const total = Math.round(Number(minutes));
+    if (!Number.isFinite(total) || total <= 0 || total > 24 * 60) throw new Error("推进时间须为 1～1440 分钟");
+    const quietLog = this.log;
+    for (let m = 1; m <= total; m++) {
+      this.env.shift(1);
+      for (const room of this.rooms.values()) room.integrate(this.roomAc(room.roomId), 60);
+      // 每 5 模拟分钟补报一次人体存在，后端才能看到“推进期间”的日常活动（否则跳过的时段会被当成无活动）
+      if (m % 5 === 0 && m < total) {
+        this.log = (text, level) => (level === "error" ? quietLog(text, level) : undefined);
+        try {
+          await this.reportActivity();
+        } finally {
+          this.log = quietLog;
+        }
+      }
+    }
+    const now = Date.now();
+    for (const room of this.rooms.values()) room.lastStep = now;
+    this.log(`—— 模拟时间推进 ${total} 分钟 → ${this.clockText()} ——`, "warn");
+    await this.syncAll();
+    return { simTime: this.env.now().toISOString(), minutes: total };
+  }
+
+  /** 跳到下一个 HH:MM：温湿度按经过的时间同步推进（最多 24 小时） */
+  async jumpTo(hhmm) {
+    const minutes = Math.round(this.env.minutesUntil(hhmm));
+    if (minutes > 0) return this.advance(minutes);
+    return { simTime: this.env.now().toISOString(), minutes: 0 };
+  }
+
+  setTimeScale(scale) {
+    const s = Number(scale);
+    if (!Number.isFinite(s) || s < 1 || s > 600) throw new Error("时间倍速须在 1～600 之间");
+    for (const room of this.rooms.values()) room.step(this.roomAc(room.roomId)); // 先按旧倍速结算
+    const simNow = this.env.now().getTime();
+    this.env.timeScale = s;
+    this.env.startReal = Date.now();
+    this.env.startSim = simNow;
+    this.log(`时间倍速 → ×${s}`, "warn");
+  }
+
+  roomAc(roomId) {
+    const ac = [...this.devices.values()].find((x) => x.type === "AC" && x.roomId === roomId && x.online);
+    return ac?.state ?? null;
+  }
+
+  async syncAll() {
+    await this.pushEnvironment();
+    await this.sampleAll();
+    await this.reportActivity();
+    await this.reportGas();
+  }
+
+  async applyPreset(id) {
+    const preset = findPreset(id);
+    const detail = await preset.apply(this);
+    this.lastPreset = { id, label: preset.label, detail, at: this.env.now().toISOString() };
+    this.log(`预设「${preset.label}」：${detail}`, "warn");
+    await this.syncAll();
+    return this.lastPreset;
+  }
+
+  /** 控制台“改室温”：直接设定某房间的模拟读数并立刻上报 */
+  async setRoomReading(roomId, reading) {
+    const room = this.rooms.get(String(roomId));
+    if (!room) throw new Error(`没有房间 ${roomId} 的温湿度模型`);
+    room.set(reading);
+    this.log(`${room.name} 模拟读数改为 ${room.temperature.toFixed(1)}℃ / ${Math.round(room.humidity)}%`, "warn");
+    await this.sampleAll();
   }
 
   async pushEnvironment() {
@@ -273,6 +467,9 @@ export class Simulator {
     this.log("—— 重置模拟器 ——", "warn");
     this.env.reset();
     this.sampleSeq = 0;
+    this.activity.reset();
+    this.gas.set(false);
+    this.lastPreset = null;
     for (const d of this.devices.values()) {
       d.fault = { mode: "none", remaining: null };
       if (!d.online) {
@@ -286,11 +483,12 @@ export class Simulator {
     await this.discover();
     for (const r of this.rooms.values()) r.reset();
     this.env.rand = mulberry32(this.config.seed);
-    await this.pushEnvironment();
+    await this.syncAll();
     let sent = 0;
     if (restoreStates) {
       if (!this.viewer) throw new Error("没有配置查询账号 SIM_VIEWER_USER，无法恢复设备状态");
       for (const d of this.devices.values()) {
+        if (d.virtual) continue;
         const initial = { ...(INITIAL_STATES[d.type] ?? {}), ...(INITIAL_OVERRIDES[d.name] ?? {}) };
         for (const [key, value] of Object.entries(initial)) {
           if (d.state[key] === value) continue;
@@ -313,10 +511,25 @@ export class Simulator {
       connected: this.connected,
       simTime: this.env.now().toISOString(),
       environment: this.env.snapshot(),
+      seasonSetting: this.env.fixedSeason ?? "AUTO",
       timeScale: this.env.timeScale,
       stats: this.stats,
-      devices: [...this.devices.values()].map((d) => ({ id: d.id, name: d.name, type: d.type, room: d.roomName, online: d.online, fault: d.fault, state: d.state })),
-      rooms: [...this.rooms.values()].map((r) => ({ roomId: r.roomId, name: r.name, temperature: Math.round(r.temperature * 10) / 10, humidity: Math.round(r.humidity) })),
+      devices: [...this.devices.values()].map((d) => ({ id: d.id, name: d.name, type: d.type, room: d.roomName, online: d.online, virtual: d.virtual === true, fault: d.fault, state: d.state })),
+      rooms: [...this.rooms.values()].map((r) => ({
+        roomId: r.roomId,
+        name: r.name,
+        temperature: Math.round(r.temperature * 10) / 10,
+        humidity: Math.round(r.humidity),
+        pinned: r.equilibriumOverride,
+        humidityOffset: r.humidityOffset,
+        ac: this.roomAc(r.roomId),
+      })),
+      activity: this.activity.snapshot(),
+      gas: { alarm: this.gas.alarm, since: this.gas.since },
+      manualLight: this.env.manualLight,
+      presets: PRESETS.map((p) => ({ id: p.id, label: p.label, description: p.description })),
+      lastPreset: this.lastPreset,
+      notices: [...this.missing.values()],
     };
   }
 }
