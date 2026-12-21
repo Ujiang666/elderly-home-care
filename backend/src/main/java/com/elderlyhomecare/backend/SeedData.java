@@ -59,7 +59,33 @@ public class SeedData implements CommandLineRunner {
         }
         addCapability("AC","fanSpeed",Map.of("type","enum","values",List.of("AUTO","LOW","MEDIUM","HIGH"),"writable",true),"AUTO");
         addCapability("LIGHT","colorTemperature",Map.of("type","number","min",2700,"max",6500,"unit","K","writable",true),4000);
-        if(db.roomCount()!=0)return;
+        type("PRESENCE","{\"presence\":{\"type\":\"boolean\",\"writable\":false},\"activityLevel\":{\"type\":\"number\",\"min\":0,\"max\":3,\"writable\":false}}");
+        type("GAS_ALARM","{\"alarm\":{\"type\":\"boolean\",\"writable\":false},\"selfTest\":{\"type\":\"boolean\",\"writable\":true}}");
+        furnitureType("PRESENCE","人体存在传感器","设备",20,20,"PRESENCE");
+        furnitureType("GAS_ALARM","燃气报警器","设备",20,20,"GAS_ALARM");
+        var caps = service.decode(String.valueOf(service.field(db.deviceType("AC"),"CAPABILITIES_JSON")));
+        var mode = (Map<?,?>) caps.get("mode");
+        var values = new ArrayList<Object>((List<?>) mode.get("values"));
+        if (!values.contains("DRY")) {
+            values.add("DRY");
+            var updated = new HashMap<Object,Object>(mode);
+            updated.put("values",values);
+            caps.put("mode",updated);
+            db.updateCaps("AC",service.encode(caps));
+        }
+        if(db.roomCount()==0) seedRooms(familyId);
+        for(var room:service.outputList(db.rooms())) {
+            long id = service.number(room.get("id"),"id");
+            String name = room.get("name").toString();
+            if(!List.of("主卧","客厅").contains(name)) continue;
+            var devices = service.outputList(db.roomDevices(id));
+            if(devices.stream().noneMatch(d -> "PRESENCE".equals(d.get("type"))))
+                add(id,"PRESENCE",name+"人体存在传感器","{}");
+            if(name.equals("客厅") && devices.stream().noneMatch(d -> "GAS_ALARM".equals(d.get("type"))))
+                add(id,"GAS_ALARM","厨房燃气报警器","{\"alarm\":false}");
+        }
+    }
+    private void seedRooms(long familyId) {
         Map<String,Object> bedroom=new HashMap<>(Map.of("name","主卧","width",800,"height",600));db.addRoom(bedroom);
         Map<String,Object> living=new HashMap<>(Map.of("name","客厅","width",1000,"height",700));db.addRoom(living);
         long b=((Number)bedroom.get("id")).longValue(),l=((Number)living.get("id")).longValue();

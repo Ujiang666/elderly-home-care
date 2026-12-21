@@ -10,7 +10,8 @@ import org.springframework.web.bind.annotation.*;
 @CrossOrigin(origins={"http://localhost:5173","http://127.0.0.1:5173"})
 public class CareController {
     private final Store db; private final CareService service; private final TemperatureAdviceService temperature;
-    public CareController(Store db,CareService service,TemperatureAdviceService temperature) {this.db=db;this.service=service;this.temperature=temperature;}
+    private final AutomationService automation;
+    public CareController(Store db,CareService service,TemperatureAdviceService temperature,AutomationService automation) {this.automation=automation;this.db=db;this.service=service;this.temperature=temperature;}
     @GetMapping("/health") public Map<String,String> health(){return Map.of("status","UP");}
     @GetMapping("/session")
     public Map<String,String> session(org.springframework.security.core.Authentication user) {
@@ -76,9 +77,9 @@ public class CareController {
     }
     @PutMapping("/devices/{id}/online") public Map<String,Object> online(@PathVariable long id,@RequestBody Map<String,Object> body){
         service.required(db.device(id),"设备");if(!(body.get("online") instanceof Boolean b))throw new IllegalArgumentException("online 必须是布尔值");
-        db.setOnline(id,b);return service.output(service.required(db.device(id),"设备"));
+        return automation.online(id,b);
     }
-    @PostMapping("/devices/{id}/commands") public Map<String,Object> command(@PathVariable long id,@RequestBody Map<String,Object> body){return service.output(service.submit(id,body));}
+    @PostMapping("/devices/{id}/commands") public Map<String,Object> command(@PathVariable long id,@RequestBody Map<String,Object> body){return automation.command(id,body);}
     @GetMapping("/devices/{id}/commands") public List<Map<String,Object>> commands(@PathVariable long id){service.required(db.device(id),"设备");return service.outputList(db.commands(id));}
     @GetMapping("/devices/{id}/state-history") public List<Map<String,Object>> stateHistory(@PathVariable long id){service.required(db.device(id),"设备");return service.outputList(db.stateHistory(id));}
     @GetMapping("/logs/commands") public List<Map<String,Object>> commandLog(){return service.outputList(db.recentCommands());}
@@ -88,13 +89,13 @@ public class CareController {
     @PostMapping("/commands/{id}/claim") public Map<String,Object> claim(@PathVariable String id){return service.output(service.claim(id));}
     @PostMapping("/commands/{id}/report") public Map<String,Object> report(@PathVariable String id,@RequestBody Map<String,Object> body){return service.output(service.report(id,body));}
     @PostMapping("/commands/{id}/timeout") public Map<String,Object> timeout(@PathVariable String id){service.required(db.command(id),"命令");db.timeout(id);return service.output(service.required(db.command(id),"命令"));}
-    @PostMapping("/sensors/{id}/samples") public Map<String,Object> sample(@PathVariable long id,@RequestBody Map<String,Object> body){return service.output(service.sample(id,body));}
+    @PostMapping("/sensors/{id}/samples") public Map<String,Object> sample(@PathVariable long id,@RequestBody Map<String,Object> body){return automation.sample(id,body);}
     @GetMapping("/rooms/{id}/samples") public List<Map<String,Object>> samples(@PathVariable long id){service.required(db.room(id),"房间");return service.outputList(db.samples(id));}
     @GetMapping("/rooms/{id}/samples/latest") public Map<String,Object> latest(@PathVariable long id){service.required(db.room(id),"房间");return service.output(Optional.ofNullable(db.latestSample(id)).orElse(Map.of()));}
-    @GetMapping("/environment") public Map<String,Object> environment(){return service.output(service.required(db.environment(),"室外环境"));}
-    @PutMapping("/environment") public Map<String,Object> setEnvironment(@RequestBody Map<String,Object> body){return service.setEnvironment(body);}
-    @GetMapping("/rooms/{id}/comfort") public Map<String,Object> comfort(@PathVariable long id){return service.output(service.required(db.comfort(id),"舒适区间"));}
-    @PutMapping("/rooms/{id}/comfort") public Map<String,Object> setComfort(@PathVariable long id,@RequestBody Map<String,Object> body){return service.setComfort(id,body);}
-    @PutMapping("/rooms/{id}/manual-override") public Map<String,Object> manual(@PathVariable long id,@RequestBody Map<String,Object> body){return service.setManualOverride(id,body);}
+    @GetMapping("/environment") public Map<String,Object> environment(){return automation.environment(null);}
+    @PutMapping("/environment") public Map<String,Object> setEnvironment(@RequestBody Map<String,Object> body){return automation.environment(body);}
+    @GetMapping("/rooms/{id}/comfort") public Map<String,Object> comfort(@PathVariable long id){return automation.comfort(id,null,false);}
+    @PutMapping("/rooms/{id}/comfort") public Map<String,Object> setComfort(@PathVariable long id,@RequestBody Map<String,Object> body){return automation.comfort(id,body,false);}
+    @PutMapping("/rooms/{id}/manual-override") public Map<String,Object> manual(@PathVariable long id,@RequestBody Map<String,Object> body){return automation.comfort(id,body,true);}
     @GetMapping("/rooms/{id}/temperature-advice") public Map<String,Object> advice(@PathVariable long id){return temperature.advise(id);}
 }

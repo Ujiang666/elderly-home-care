@@ -279,7 +279,7 @@ public class CareService {
         if(number(body.get("attempt"),"attempt")!=db.attemptCount(requestId)) throw new ApiException(HttpStatus.CONFLICT,"过期的执行回报");
         String status=String.valueOf(body.get("status"));
         if(!List.of("SUCCESS","FAILED").contains(status)) throw new IllegalArgumentException("status 须为 SUCCESS 或 FAILED");
-        Map<String,Object> device=required(db.device(number(field(command,"DEVICE_ID"),"deviceId")),"设备");
+        Map<String,Object> device=required(db.lockDevice(number(field(command,"DEVICE_ID"),"deviceId")),"设备");
         Object actual=body.get("actualValue");
         if("SUCCESS".equals(status)) validateCommand(device,String.valueOf(field(command,"CAPABILITY")),actual);
         Map<String,Object> update=new HashMap<>();update.put("requestId",requestId);update.put("status",status);
@@ -298,6 +298,7 @@ public class CareService {
     @Transactional
     public void expireCommands() {
         Instant now=Instant.now();
+        db.expireUnclaimed(java.sql.Timestamp.from(now.minusSeconds((long)timeoutSeconds*maxAttempts)));
         for(Map<String,Object> command:db.dispatchedCommands()) {
             Object updated=field(command,"UPDATED_AT");
             Instant at=updated instanceof java.sql.Timestamp t?t.toInstant():((java.time.LocalDateTime)updated).atZone(java.time.ZoneId.systemDefault()).toInstant();

@@ -34,7 +34,7 @@ class CareServiceTest {
     }
 
     @Test void commandOnlyChangesStateAfterSimulatorReport() {
-        assertEquals(13,db.devices().size());
+        assertEquals(16,db.devices().size());
         assertNotNull(db.firstFamily());
         assertEquals(3,db.users().size());
         assertFalse(String.valueOf(service.field(db.user("elder"),"PASSWORD_HASH")).contains("elder-demo"));
@@ -78,11 +78,12 @@ class CareServiceTest {
     }
 
     @Test void newAirConditionerHasIndependentStateAndFurnitureLink() {
+        int originalCount = db.devices().size();
         var existing = db.devices().stream().filter(d -> "AC".equals(service.field(d,"TYPE"))).findFirst().orElseThrow();
         long room = service.number(service.field(existing,"ROOM_ID"),"roomId");
         var item = service.addItem(Map.of("type","AC","name","第二台空调","roomId",room,"x",10,"y",20,"createDevice",true));
         long id = service.number(service.field(item,"DEVICE_ID"),"deviceId");
-        assertEquals(14, db.devices().size());
+        assertEquals(originalCount + 1, db.devices().size());
         assertEquals(1, db.deviceLinks(id));
         String request = String.valueOf(service.field(service.submit(id,Map.of("capability","power","value",true)),"REQUEST_ID"));
         service.claim(request);

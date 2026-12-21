@@ -50,12 +50,17 @@ public interface Store {
     @Insert("INSERT INTO command_order(request_id) VALUES(#{id})") void addCommandOrder(String id);
     @Insert("INSERT INTO command_attempts(request_id,attempt_count) VALUES(#{id},0)") void addAttempt(String id);
     @Select("SELECT * FROM commands WHERE request_id=#{id}") Map<String,Object> command(String id);
+    @Select("SELECT c.* FROM commands c JOIN command_order o ON o.request_id=c.request_id WHERE c.device_id=#{id} ORDER BY o.id DESC LIMIT 1") Map<String,Object> latestCommand(long id);
     @Select("SELECT * FROM commands WHERE device_id=#{deviceId} ORDER BY created_at DESC LIMIT 100") List<Map<String,Object>> commands(long deviceId);
     @Select("SELECT * FROM commands ORDER BY created_at DESC LIMIT 200") List<Map<String,Object>> recentCommands();
     @Insert("INSERT INTO activity_logs(actor,method,path,result_status) VALUES(#{actor},#{method},#{path},#{status})") void addActivity(Map<String,Object> row);
     @Select("SELECT * FROM activity_logs ORDER BY created_at DESC,id DESC LIMIT 200") List<Map<String,Object>> activities();
-    @Select("SELECT * FROM commands WHERE status='PENDING' ORDER BY created_at,request_id LIMIT 100") List<Map<String,Object>> pendingCommands();
+    @Select("SELECT c.* FROM commands c JOIN command_order o ON o.request_id=c.request_id WHERE c.status='PENDING' ORDER BY o.id LIMIT 100") List<Map<String,Object>> pendingCommands();
+    @Select("SELECT COUNT(*) FROM commands WHERE device_id=#{id} AND status IN ('PENDING','DISPATCHED')") int outstanding(long id);
+    @Select("SELECT * FROM devices WHERE id=#{id} FOR UPDATE") Map<String,Object> lockDevice(long id);
     @Select("SELECT c.request_id FROM commands c LEFT JOIN command_order o ON o.request_id=c.request_id WHERE o.request_id IS NULL ORDER BY c.created_at,c.request_id") List<String> commandsWithoutOrder();
+    @Update("UPDATE commands SET status='TIMEOUT',error_message='模拟器未在规定时间内领取',updated_at=CURRENT_TIMESTAMP WHERE status='PENDING' AND updated_at < #{cutoff}")
+    int expireUnclaimed(java.sql.Timestamp cutoff);
     @Select("SELECT * FROM commands WHERE status='DISPATCHED' ORDER BY updated_at LIMIT 100") List<Map<String,Object>> dispatchedCommands();
     @Update("UPDATE commands SET status='DISPATCHED',updated_at=CURRENT_TIMESTAMP WHERE request_id=#{id} AND status='PENDING'") int claim(String id);
     @Update("UPDATE command_attempts SET attempt_count=attempt_count+1 WHERE request_id=#{id}") int incrementAttempt(String id);

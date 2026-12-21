@@ -36,6 +36,10 @@ public class SecurityConfig {
             .cors(Customizer.withDefaults())
             .authorizeHttpRequests(auth->auth
                 .requestMatchers("/api/health").permitAll()
+                .requestMatchers("/api/sensors/*/presence","/api/sensors/*/gas").hasRole("SIMULATOR")
+                .requestMatchers(HttpMethod.POST,"/api/scenes").hasRole("CHILD")
+                .requestMatchers(HttpMethod.PUT,"/api/scenes/**","/api/care-settings").hasRole("CHILD")
+                .requestMatchers(HttpMethod.DELETE,"/api/scenes/*").hasRole("CHILD")
                 .requestMatchers(HttpMethod.OPTIONS,"/**").permitAll()
                 .requestMatchers("/api/commands/pending","/api/commands/*/claim","/api/commands/*/report","/api/commands/*/timeout","/api/sensors/*/samples","/api/devices/*/online").hasRole("SIMULATOR")
                 .requestMatchers("/api/users").hasRole("CHILD")
