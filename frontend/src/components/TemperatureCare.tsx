@@ -169,7 +169,7 @@ function RoomCard({ room, devices, sample, climate, admin, takeoverMinutes }: { 
         {sensor && !sensor.online && <span className="badge dirty">传感器离线</span>}
         {stale && <span className="badge dirty">读数过期</span>}
         <span style={{ flex: 1 }} />
-        <span className={`act tone-${ACTION_TONE[action]}`}>{ACTION_TEXT[action]}</span>
+        <span className={`act tone-${ACTION_TONE[action]}`}>{climate ? ACTION_TEXT[action] : "等待温控数据"}</span>
       </div>
       {temp !== undefined ? (
         <div className="care-reading">
@@ -178,7 +178,7 @@ function RoomCard({ room, devices, sample, climate, admin, takeoverMinutes }: { 
           <span className="hum">湿度 {Math.round(hum ?? 0)}%</span>
         </div>
       ) : (
-        <div className="empty">暂无采样（请启动设备模拟器）</div>
+        <div className="empty">{climate ? "暂无采样，请检查设备模拟器" : "等待读取温湿度"}</div>
       )}
 
       <div className="kv">
@@ -230,7 +230,7 @@ function RoomCard({ room, devices, sample, climate, admin, takeoverMinutes }: { 
           </ol>
         </details>
       )}
-      {action === "MANUAL_ONLY" && <p className="hint">后端当前只汇总温控输入（第 13 周版本），自动判断与滞回在 feature/week14-backend 合并后生效。</p>}
+      {climate && action === "MANUAL_ONLY" && <p className="hint">当前仅支持手动调节空调。</p>}
 
       {ac && climate && action !== "MANUAL_ONLY" && (
         <div className="takeover">
