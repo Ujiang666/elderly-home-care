@@ -11,13 +11,33 @@ import org.springframework.web.bind.annotation.*;
 public class CareController {
     private final Store db; private final CareService service; private final TemperatureAdviceService temperature;
     private final AutomationService automation;
+    @org.springframework.beans.factory.annotation.Autowired private CareEvents events;
+
+    private Map<String,Object> summary(Map<String,Object> row) {
+        row.remove("layoutJson");
+        if("PRESENCE".equals(row.get("type"))) {
+            row.put("stateJson","{}");
+            row.remove("updatedAt");
+        }
+        return row;
+    }
     public CareController(Store db,CareService service,TemperatureAdviceService temperature,AutomationService automation) {this.automation=automation;this.db=db;this.service=service;this.temperature=temperature;}
     @GetMapping("/health") public Map<String,String> health(){return Map.of("status","UP");}
+    @PutMapping("/devices/{id}")
+    public void editDevice(@PathVariable long id,@RequestBody Map<String,Object> body) { automation.changeDevice(id,body); }
+    @DeleteMapping("/devices/{id}")
+    public void deleteDevice(@PathVariable long id) { automation.changeDevice(id,null); }
     @GetMapping("/session")
     public Map<String,String> session(org.springframework.security.core.Authentication user) {
         boolean admin = user.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_CHILD"));
         return Map.of("username", user.getName(), "role", admin ? "child" : "elder",
                       "displayName", admin ? "家庭管理员" : "老人");
+    }
+
+    @PostMapping(value="/simulator-session", headers="X-Requested-With=XMLHttpRequest")
+    public void simulatorSession(org.springframework.security.core.Authentication user,
+            jakarta.servlet.http.HttpServletRequest request, jakarta.servlet.http.HttpServletResponse response) {
+        startSession(user,request,response);
     }
 
     @PostMapping(value="/session", headers="X-Requested-With=XMLHttpRequest")
@@ -38,10 +58,17 @@ public class CareController {
     }
 
     @GetMapping("/family") public Map<String,Object> family(){return service.output(service.required(db.firstFamily(),"家庭"));}
-    @GetMapping("/users") public List<Map<String,Object>> users(){return service.outputList(db.users());}
-    @GetMapping("/rooms") public List<Map<String,Object>> rooms(){return service.outputList(db.rooms());}
+    @GetMapping("/users") public List<Map<String,Object>> users(){return service.outputList(db.users()).stream().filter(r->r.get("familyId")!=null).toList();}
+    @GetMapping("/rooms") public List<Map<String,Object>> rooms(org.springframework.security.core.Authentication user){
+        var result=service.outputList(db.rooms());
+        if(!events.details(user)) result.forEach(this::summary);
+        return result;
+    }
     @PostMapping("/rooms") public Map<String,Object> room(@RequestBody Map<String,Object> body){return service.output(service.addRoom(body));}
-    @GetMapping("/rooms/{id}") public Map<String,Object> room(@PathVariable long id){return service.output(service.required(db.room(id),"房间"));}
+    @GetMapping("/rooms/{id}") public Map<String,Object> room(org.springframework.security.core.Authentication user,@PathVariable long id){
+        var result=service.output(service.required(db.room(id),"房间"));
+        return events.details(user)?result:summary(result);
+    }
     @GetMapping(value="/rooms/{id}/layout",produces=MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<String> layout(@PathVariable long id){service.required(db.room(id),"房间");return ResponseEntity.ok(Optional.ofNullable(db.layout(id)).orElse("{}"));}
     @PutMapping(value="/rooms/{id}/layout",consumes=MediaType.APPLICATION_JSON_VALUE,produces=MediaType.APPLICATION_JSON_VALUE)
@@ -53,6 +80,7 @@ public class CareController {
             .filter(row->keyword==null||String.valueOf(service.field(row,"NAME")).toLowerCase().contains(keyword.toLowerCase())).toList());
     }
     @PostMapping("/rooms/{id}/furniture/import") public List<Map<String,Object>> importItems(@PathVariable long id,@RequestBody List<Map<String,Object>> rows){return service.outputList(service.importItems(id,rows));}
+    @DeleteMapping("/furniture-types/{code}") public void removeTemplate(@PathVariable String code){service.removeTemplate(code);}
     @GetMapping("/furniture-types") public List<Map<String,Object>> furnitureTypes(){return service.outputList(db.furnitureTypes());}
     @PostMapping("/furniture-types") public Map<String,Object> addFurnitureType(@RequestBody Map<String,Object> body){return service.addFurnitureType(body);}
     @GetMapping(value="/rooms/{id}/furniture/export",produces=MediaType.APPLICATION_JSON_VALUE)
@@ -65,11 +93,19 @@ public class CareController {
     @PutMapping("/furniture/{id}") public Map<String,Object> updateItem(@PathVariable long id,@RequestBody Map<String,Object> body){return service.output(service.updateItem(id,body));}
     @DeleteMapping("/rooms/{id}") public Map<String,Boolean> deleteRoom(@PathVariable long id){service.deleteRoom(id);return Map.of("deleted",true);}
     @DeleteMapping("/furniture/{id}") public Map<String,Boolean> deleteItem(@PathVariable long id){service.required(db.item(id),"家具");db.deleteItem(id);return Map.of("deleted",true);}
-    @GetMapping("/devices") public List<Map<String,Object>> devices(@RequestParam(required=false) Long roomId){return service.outputList(roomId==null?db.devices():db.roomDevices(roomId));}
+    @GetMapping("/devices") public List<Map<String,Object>> devices(org.springframework.security.core.Authentication user,@RequestParam(required=false) Long roomId){
+        var result=service.outputList(roomId==null?db.devices():db.roomDevices(roomId));
+        automation.annotateDevices(result);
+        if(!events.details(user)) result.forEach(this::summary);
+        return result;
+    }
     @GetMapping("/device-types") public List<Map<String,Object>> deviceTypes(){return service.outputList(db.deviceTypes());}
     @PostMapping("/device-types") public Map<String,Object> addDeviceType(@RequestBody Map<String,Object> body){return service.addDeviceType(body);}
     @PostMapping("/devices") public Map<String,Object> addDevice(@RequestBody Map<String,Object> body){return service.addDevice(body);}
-    @GetMapping("/devices/{id}") public Map<String,Object> device(@PathVariable long id){return service.output(service.required(db.device(id),"设备"));}
+    @GetMapping("/devices/{id}") public Map<String,Object> device(org.springframework.security.core.Authentication user,@PathVariable long id){
+        var result=service.output(service.required(db.device(id),"设备"));
+        return events.details(user)?result:summary(result);
+    }
     @GetMapping("/devices/{id}/capabilities") public Map<String,Object> capabilities(@PathVariable long id){
         Map<String,Object> d=service.required(db.device(id),"设备");String type=String.valueOf(service.field(d,"TYPE"));
         Map<String,Object> typeRow=service.required(db.deviceType(type),"设备类型");
@@ -90,8 +126,8 @@ public class CareController {
     @PostMapping("/commands/{id}/report") public Map<String,Object> report(@PathVariable String id,@RequestBody Map<String,Object> body){return service.output(service.report(id,body));}
     @PostMapping("/commands/{id}/timeout") public Map<String,Object> timeout(@PathVariable String id){service.required(db.command(id),"命令");db.timeout(id);return service.output(service.required(db.command(id),"命令"));}
     @PostMapping("/sensors/{id}/samples") public Map<String,Object> sample(@PathVariable long id,@RequestBody Map<String,Object> body){return automation.sample(id,body);}
-    @GetMapping("/rooms/{id}/samples") public List<Map<String,Object>> samples(@PathVariable long id){service.required(db.room(id),"房间");return service.outputList(db.samples(id));}
-    @GetMapping("/rooms/{id}/samples/latest") public Map<String,Object> latest(@PathVariable long id){service.required(db.room(id),"房间");return service.output(Optional.ofNullable(db.latestSample(id)).orElse(Map.of()));}
+    @GetMapping("/rooms/{id}/samples") public List<Map<String,Object>> samples(@PathVariable long id,@RequestParam(required=false) Long sensorId){service.required(db.room(id),"房间");return service.outputList(db.sensorSamples(id,sensorId==null?automation.sensorId(id):sensorId));}
+    @GetMapping("/rooms/{id}/samples/latest") public Map<String,Object> latest(@PathVariable long id){service.required(db.room(id),"房间");return service.output(Optional.ofNullable(db.sensorSample(id,automation.sensorId(id))).orElse(Map.of()));}
     @GetMapping("/environment") public Map<String,Object> environment(){return automation.environment(null);}
     @PutMapping("/environment") public Map<String,Object> setEnvironment(@RequestBody Map<String,Object> body){return automation.environment(body);}
     @GetMapping("/rooms/{id}/comfort") public Map<String,Object> comfort(@PathVariable long id){return automation.comfort(id,null,false);}

@@ -7,6 +7,17 @@ import org.apache.ibatis.annotations.*;
 @Mapper
 public interface Store {
     @Select("SELECT * FROM rooms ORDER BY id") List<Map<String,Object>> rooms();
+    @Select("SELECT * FROM rooms ORDER BY id FOR UPDATE") List<Map<String,Object>> lockRooms();
+    @Select("SELECT * FROM furniture ORDER BY id FOR UPDATE") List<Map<String,Object>> lockItems();
+    @Select("SELECT code FROM furniture_types WHERE code=#{code} FOR UPDATE") String lockTemplate(String code);
+    @Select("SELECT code FROM device_types WHERE code=#{code} FOR UPDATE") String lockDeviceType(String code);
+    @Insert("INSERT INTO template_previews(code,sketch) VALUES(#{code},#{sketch})")
+    void preview(@Param("code") String code,@Param("sketch") String sketch);
+    @Select("SELECT (SELECT COUNT(*) FROM furniture WHERE type=#{code}) + (SELECT COUNT(*) FROM devices WHERE type=#{code}) + (SELECT COUNT(*) FROM furniture_types WHERE device_type=#{code} AND code<>#{code})")
+    int referencesToType(String code);
+    @Delete("DELETE FROM template_previews WHERE code=#{code}") void deletePreview(String code);
+    @Delete("DELETE FROM furniture_types WHERE code=#{code}") void deleteTemplate(String code);
+    @Delete("DELETE FROM device_types WHERE code=#{code}") void deleteDeviceType(String code);
     @Select("SELECT * FROM users WHERE username=#{username}") Map<String,Object> user(String username);
     @Select("SELECT id, family_id, username, display_name, role FROM users ORDER BY id") List<Map<String,Object>> users();
     @Insert("INSERT INTO families(name) VALUES(#{name})") @Options(useGeneratedKeys=true,keyProperty="id") void addFamily(Map<String,Object> row);
@@ -15,8 +26,8 @@ public interface Store {
     @Select("SELECT COUNT(*) FROM family_rooms WHERE room_id=#{roomId}") int roomFamilyLinks(long roomId);
     @Insert("INSERT INTO users(family_id,username,display_name,role,password_hash) VALUES(#{familyId},#{username},#{displayName},#{role},#{passwordHash})") void addUser(Map<String,Object> row);
     @Select("SELECT * FROM device_types ORDER BY code") List<Map<String,Object>> deviceTypes();
-    @Select("SELECT * FROM furniture_types ORDER BY category,code") List<Map<String,Object>> furnitureTypes();
-    @Select("SELECT * FROM furniture_types WHERE code=#{code}") Map<String,Object> furnitureType(String code);
+    @Select("SELECT f.*,p.sketch FROM furniture_types f LEFT JOIN template_previews p ON p.code=f.code ORDER BY f.category,f.code") List<Map<String,Object>> furnitureTypes();
+    @Select("SELECT f.*,p.sketch FROM furniture_types f LEFT JOIN template_previews p ON p.code=f.code WHERE f.code=#{code}") Map<String,Object> furnitureType(String code);
     @Insert("INSERT INTO furniture_types(code,name,category,default_width,default_height,device_type,model_height,elevation) VALUES(#{code},#{name},#{category},#{defaultWidth},#{defaultHeight},#{deviceType},#{modelHeight},#{elevation})") void addFurnitureType(Map<String,Object> row);
     @Select("SELECT * FROM device_types WHERE code=#{code}") Map<String,Object> deviceType(String code);
     @Update("UPDATE device_types SET capabilities_json=#{caps} WHERE code=#{code}") void updateCaps(@Param("code") String code,@Param("caps") String caps);
@@ -40,6 +51,9 @@ public interface Store {
     @Delete("DELETE FROM rooms WHERE id=#{id}") void deleteRoom(long id);
     @Delete("DELETE FROM furniture WHERE id=#{id}") int deleteItem(long id);
     @Select("SELECT * FROM devices ORDER BY id") List<Map<String,Object>> devices();
+    @Update("UPDATE devices SET name=#{name},room_id=#{room} WHERE id=#{id}")
+    void editDevice(@Param("id") long id,@Param("name") String name,@Param("room") long room);
+    @Delete("DELETE FROM devices WHERE id=#{id}") void deleteDevice(long id);
     @Select("SELECT * FROM devices WHERE id=#{id}") Map<String,Object> device(long id);
     @Select("SELECT * FROM devices WHERE room_id=#{roomId} ORDER BY id") List<Map<String,Object>> roomDevices(long roomId);
     @Insert("INSERT INTO devices(room_id,type,name,online,state_json) VALUES(#{roomId},#{type},#{name},#{online},#{stateJson})")
@@ -73,6 +87,10 @@ public interface Store {
     @Update("UPDATE commands SET status=#{status},actual_value=#{actualValue},error_message=#{errorMessage},updated_at=CURRENT_TIMESTAMP WHERE request_id=#{requestId} AND status='DISPATCHED'") int finishCommand(Map<String,Object> row);
     @Update("UPDATE commands SET status='TIMEOUT',error_message='设备未在规定时间内回报',updated_at=CURRENT_TIMESTAMP WHERE request_id=#{id} AND status='DISPATCHED'") int timeout(String id);
     @Insert("INSERT INTO samples(sensor_id,room_id,temperature,humidity) VALUES(#{sensorId},#{roomId},#{temperature},#{humidity})") void addSample(Map<String,Object> row);
+    @Select("SELECT * FROM samples WHERE room_id=#{room} AND sensor_id=#{sensor} ORDER BY sampled_at DESC,id DESC LIMIT 100")
+    List<Map<String,Object>> sensorSamples(@Param("room") long room,@Param("sensor") long sensor);
+    @Select("SELECT * FROM samples WHERE room_id=#{room} AND sensor_id=#{sensor} ORDER BY sampled_at DESC,id DESC LIMIT 1")
+    Map<String,Object> sensorSample(@Param("room") long room,@Param("sensor") long sensor);
     @Select("SELECT * FROM samples WHERE room_id=#{roomId} ORDER BY sampled_at DESC,id DESC LIMIT 1") Map<String,Object> latestSample(long roomId);
     @Select("SELECT * FROM samples WHERE room_id=#{roomId} ORDER BY sampled_at DESC,id DESC LIMIT 100") List<Map<String,Object>> samples(long roomId);
     @Select("SELECT COUNT(*) FROM rooms") int roomCount();

@@ -69,6 +69,7 @@ const SKETCH_BY_TYPE: Record<string, string> = {
     '<rect x="6" y="22" width="52" height="24" rx="5"/><path d="M6 30h52"/><rect x="2" y="24" width="8" height="22" rx="3"/><rect x="54" y="24" width="8" height="22" rx="3"/><path d="M24 30v16M40 30v16"/>',
   ),
   TABLE: svg('<rect x="10" y="18" width="44" height="28" rx="3"/><circle cx="20" cy="12" r="4"/><circle cx="44" cy="12" r="4"/><circle cx="20" cy="52" r="4"/><circle cx="44" cy="52" r="4"/>'),
+  TOILET: svg('<rect x="12" y="5" width="40" height="14" rx="4"/><ellipse cx="32" cy="39" rx="17" ry="20"/><ellipse cx="32" cy="39" rx="11" ry="14"/><path d="M29 12h6"/>'),
   WARDROBE: svg('<rect x="10" y="8" width="44" height="48" rx="2"/><path d="M32 8v48"/><path d="M27 30v6M37 30v6"/><path d="M14 56v4M50 56v4"/>'),
   AC: svg(
     '<rect x="6" y="14" width="52" height="20" rx="5"/><path d="M12 28h40"/><path d="M20 42c0 4-3 4-3 8M32 42c0 4-3 4-3 8M44 42c0 4-3 4-3 8"/>',

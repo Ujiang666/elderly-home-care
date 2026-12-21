@@ -1,80 +1,67 @@
-﻿# 一键启动：后端 + 设备模拟器 + 前端（Windows PowerShell 5.1 / PowerShell 7 均可）
-# 用法（在仓库根目录）：
-#   ./start-all.ps1                 启动全部（H2 数据库）
-#   ./start-all.ps1 -Demo           启动后写入演示数据（主卧/客厅家具与 13 台设备布放）
-#   ./start-all.ps1 -Reset          先清空 H2 数据库（空白环境）再启动
-#   ./start-all.ps1 -Reset -Demo    回到干净的演示起点
-#   ./start-all.ps1 -Database mysql 使用 MySQL（需先设置 DB_URL / DB_USER / DB_PASSWORD）
-#   ./start-all.ps1 -Season WINTER  固定模拟器季节
-# 若提示“禁止运行脚本”，先执行：Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+﻿# Windows 一键启动。默认保留现有数据，-NoBrowser 可跳过打开网页。
 param(
-    [switch]$Demo,
-    [switch]$Reset,
-    [ValidateSet('h2','mysql')][string]$Database = 'h2',
+    [switch]$Demo,[switch]$Reset,[switch]$NoBrowser,
+    [ValidateSet('h2','mysql')][string]$Database = $(if (Test-Path (Join-Path $env:LOCALAPPDATA 'ElderlyHomeCare/mysql.xml')) { 'mysql' } else { 'h2' }),
     [ValidateSet('AUTO','SPRING','SUMMER','AUTUMN','WINTER')][string]$Season = 'AUTO'
 )
-$ErrorActionPreference = 'Stop'
-$root = $PSScriptRoot
-$backend = Join-Path $root 'backend'
-$frontend = Join-Path $root 'frontend'
-$simulator = Join-Path $root 'simulator'
-
-function Need($cmd, $hint) {
-    if (-not (Get-Command $cmd -ErrorAction SilentlyContinue)) { Write-Host "缺少 $cmd：$hint" -ForegroundColor Red; exit 1 }
+$ErrorActionPreference='Stop'
+$root=$PSScriptRoot
+$run=Join-Path $root '.run'
+$frontend=Join-Path $root 'frontend'
+if($Reset){throw '请注册新家庭获取空白户型。重置操作已停用，避免删除本地数据。'}
+if($Demo){Write-Host '首次启动会自动创建张阿姨家。本次不会重写现有户型。'}
+foreach($cmd in 'java','node','npm.cmd'){Get-Command $cmd -ErrorAction Stop | Out-Null}
+$ver=[version](& node -p 'process.versions.node')
+if(!(($ver.Major -eq 20 -and $ver.Minor -ge 19) -or $ver -ge [version]'22.12.0')){throw '请安装 Node.js 20.19+（20.x）或 22.12 以上版本'}
+New-Item -Path $run -ItemType Directory -Force | Out-Null
+function Test-CareEndpoint($url) {
+    try {
+        $res=Invoke-WebRequest -UseBasicParsing -Uri $url -TimeoutSec 3
+        if($url.EndsWith('/health')){return (($res.Content | ConvertFrom-Json).status -eq 'UP')}
+        if($url.EndsWith('/state')){return ($null -ne ($res.Content | ConvertFrom-Json).devices)}
+        return $res.StatusCode -eq 200
+    }catch{return $false}
 }
-Need 'java' '请安装 JDK 21 并加入 PATH'
-Need 'node' '请安装 Node.js 18 以上（推荐 20/22 LTS）'
-Need 'npm' '随 Node.js 一起安装'
-
-# 没装 Maven 时使用后端自带的 Maven Wrapper（首次会自动下载 Maven）
-$mvn = if (Get-Command 'mvn' -ErrorAction SilentlyContinue) { 'mvn' } else { '.\mvnw.cmd' }
-
-function Test-Backend {
-    try { $r = Invoke-RestMethod -Uri 'http://127.0.0.1:8080/api/health' -TimeoutSec 2; return $r.status -eq 'UP' } catch { return $false }
+function Start-CareComponent($name,$folder,$exe,$arguments,$url,$timeout){
+    if(Test-CareEndpoint $url){Write-Host "$name 已在运行，沿用原进程和配置";return}
+    $process=Start-Process -FilePath $exe -ArgumentList $arguments -WorkingDirectory $folder -WindowStyle Hidden -PassThru -RedirectStandardOutput "$run/$name.log" -RedirectStandardError "$run/$name.err.log"
+    $owned.Add($process)
+    $end=(Get-Date).AddSeconds($timeout)
+    do{
+        Start-Sleep 1
+        if($process.HasExited){break}
+        if(Test-CareEndpoint $url){Write-Host "$name 已就绪";return}
+    }while((Get-Date) -lt $end)
+    throw "$name 未就绪，请检查 $run/$name.log 和 $run/$name.err.log"
 }
+if(!(Test-Path "$frontend/node_modules/vite/bin/vite.js") -or !(Test-Path "$frontend/node_modules/@react-three/drei")){
+    Push-Location $frontend
+    try { & npm.cmd ci --no-audit --no-fund; if($LASTEXITCODE){throw '前端依赖安装失败'} } finally {Pop-Location}
+}
+$env:VITE_USE_MOCK='false'
+$owned=New-Object 'System.Collections.Generic.List[System.Diagnostics.Process]'
+try {
+Start-CareComponent backend $root powershell.exe @('-NoProfile','-ExecutionPolicy','Bypass','-File',('"'+$root+'\start-backend.ps1"'),'-Database',$Database) 'http://127.0.0.1:8080/api/health' 300
+Start-CareComponent simulator "$root/simulator" node.exe @('src/index.mjs',"--season=$Season") 'http://127.0.0.1:5180/state' 60
+Start-CareComponent frontend $frontend node.exe @('node_modules/vite/bin/vite.js','--strictPort') 'http://localhost:5173/api/health' 60
+if(!(Test-CareEndpoint 'http://localhost:5173/')){throw '前端页面不可用'}
+Write-Host '系统 http://localhost:5173   模拟器 http://127.0.0.1:5180'
+if(!$NoBrowser){Start-Process 'http://localhost:5173'}
 
-if (Test-Backend) {
-    Write-Host '8080 端口上已经有后端在运行，跳过启动后端。' -ForegroundColor Yellow
-    if ($Reset) { Write-Host '注意：后端正在运行，-Reset 没有生效。请先关闭后端窗口再执行。' -ForegroundColor Red }
-} else {
-    if ($Reset) {
-        $data = Join-Path $backend 'data'
-        if (Test-Path $data) { Remove-Item -Recurse -Force $data; Write-Host '已清空 H2 数据库（backend/data）' -ForegroundColor Yellow }
+    if ($owned.Count) {
+        Write-Host '按 Ctrl+C 停止本次启动的服务。'
+        while ($true) {
+            Start-Sleep -Seconds 1
+            foreach ($component in $owned) {
+                if ($component.HasExited) { throw '服务已退出，请检查 .run 日志' }
+            }
+        }
     }
-    $profileArg = if ($Database -eq 'mysql') { " '-Dspring-boot.run.profiles=mysql'" } else { '' }
-    Write-Host "启动后端（$Database）…新窗口中首次启动需下载依赖，约 1～3 分钟"
-    Start-Process powershell -WorkingDirectory $backend -ArgumentList '-NoExit', '-Command', "`$Host.UI.RawUI.WindowTitle='后端 8080'; $mvn spring-boot:run$profileArg"
-    $deadline = (Get-Date).AddMinutes(5)
-    while (-not (Test-Backend)) {
-        if ((Get-Date) -gt $deadline) { Write-Host '后端 5 分钟内没有就绪，请查看后端窗口的报错。' -ForegroundColor Red; exit 1 }
-        Start-Sleep -Seconds 3; Write-Host -NoNewline '.'
+} finally {
+    for ($i=$owned.Count-1; $i -ge 0; $i--) {
+        $component=$owned[$i]
+        if (!$component.HasExited) {
+            Start-Process -FilePath taskkill.exe -ArgumentList @('/PID',$component.Id,'/T','/F') -WindowStyle Hidden -Wait -ErrorAction Continue
+        }
     }
-    Write-Host ''
 }
-Write-Host '后端已就绪：http://127.0.0.1:8080/api/health' -ForegroundColor Green
-
-if ($Demo) {
-    Write-Host '写入演示数据…'
-    node (Join-Path $simulator 'scripts/seed-demo.mjs')
-}
-
-Write-Host '启动设备模拟器（控制台 http://127.0.0.1:5180）'
-Start-Process powershell -WorkingDirectory $simulator -ArgumentList '-NoExit', '-Command', "`$Host.UI.RawUI.WindowTitle='设备模拟器'; node src/index.mjs --season=$Season"
-
-$envFile = Join-Path $frontend '.env'
-if (-not (Test-Path $envFile)) {
-    Set-Content -Path $envFile -Value 'VITE_USE_MOCK=false' -Encoding ASCII
-    Write-Host '已创建 frontend/.env（VITE_USE_MOCK=false，连接真实后端）'
-}
-# 路线 B 新增了 3D 依赖（three / @react-three/fiber / drei / zustand / lucide-react）：以前装过 node_modules 也要补装
-if (-not (Test-Path (Join-Path $frontend 'node_modules/three')) -or -not (Test-Path (Join-Path $frontend 'node_modules/@react-three/drei'))) {
-    Write-Host '安装 / 补装前端依赖（npm install，含 3D 库，约 300 MB，首次需几分钟）…'
-    Push-Location $frontend; try { npm install } finally { Pop-Location }
-}
-Write-Host '启动前端（http://localhost:5173）'
-Start-Process powershell -WorkingDirectory $frontend -ArgumentList '-NoExit', '-Command', "`$Host.UI.RawUI.WindowTitle='前端 5173'; npm run dev"
-Start-Sleep -Seconds 4
-Start-Process 'http://localhost:5173'
-Write-Host ''
-Write-Host '全部已启动。账号：子女 child / child-demo，老人 elder / elder-demo' -ForegroundColor Green
-Write-Host '关闭：直接关掉三个新开的窗口。'

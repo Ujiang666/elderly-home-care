@@ -22,9 +22,10 @@ class SceneService {
     }
 
     List<Map<String,Object>> list() {
-        return runtime.sql.query("SELECT id,scene_json FROM scenes ORDER BY id",(rs,index)->{
+        return runtime.repo.scenes((rs,index)->{
             var scene=care.decode(rs.getString(2));
             scene.put("id",rs.getLong(1));
+            if("AWAY".equals(scene.get("code"))) normalizeAway(scene);
             return scene;
         });
     }
@@ -35,7 +36,7 @@ class SceneService {
     }
 
     private void insert(Map<String,Object> scene) {
-        runtime.sql.update("INSERT INTO scenes(name,scene_json) VALUES(?,?)",scene.get("name"),care.encode(scene));
+        runtime.repo.insertScene(scene.get("name"),care.encode(scene));
     }
 
     void seed() {
@@ -43,8 +44,6 @@ class SceneService {
         var devices=care.outputList(db.devices());
         var rooms=care.outputList(db.rooms());
         if(rooms.isEmpty()) return;
-        long living=rooms.stream().filter(r->"客厅".equals(r.get("name"))).mapToLong(r->care.number(r.get("id"),"id"))
-            .findFirst().orElse(care.number(rooms.getFirst().get("id"),"id"));
         var home=new ArrayList<Map<String,Object>>();
         var away=new ArrayList<Map<String,Object>>();
         var sleep=new ArrayList<Map<String,Object>>();
@@ -76,8 +75,67 @@ class SceneService {
         devices.stream().filter(d->"床头灯".equals(d.get("name"))).findFirst().ifPresent(d->
             sleep.add(Map.of("deviceId",d.get("id"),"capability","power","value",false,"delaySeconds",30)));
         builtin("HOME","回家",Map.of("type","MANUAL"),home);
-        builtin("AWAY","离家",Map.of("type","SENSOR","condition","NO_PRESENCE","roomId",living,"minutes",60),away);
+        builtin("AWAY","离家",Map.of("type","SENSOR","condition","NO_PRESENCE","scope","ALL","minutes",60),away);
         builtin("SLEEP","睡眠",Map.of("type","SCHEDULE","time","22:30"),sleep);
+    }
+
+    @Transactional
+    public Map<String,Object> recommend(){
+        var ctx=runtime.load(true);
+        var before=list();
+        var home=new ArrayList<Map<String,Object>>();
+        var away=new ArrayList<Map<String,Object>>();
+        var sleep=new ArrayList<Map<String,Object>>();
+        for(var room:db.rooms()){
+            long roomId=care.number(care.field(room,"ID"),"id");
+            var devices=care.outputList(db.roomDevices(roomId));
+            var primary=ctx.primary(roomId,"AC",devices);
+            var lights=devices.stream().filter(d->CareEvents.isLight(ctx,d)).toList();
+            var light=lights.stream().filter(d->"MAIN".equals(CareEvents.role(ctx,d))).findFirst()
+                .or(()->lights.stream().filter(d->"AUTO".equals(CareEvents.role(ctx,d))).findFirst());
+            for(var d:devices){
+                Object id=d.get("id");
+                switch(CareEvents.isLight(ctx,d)?"LIGHT":d.get("type").toString()){
+                    case "AC" -> {
+                        away.add(action(id,"power",false));
+                        if(id.equals(primary.get("id"))){
+                            for(var actions:List.of(home,sleep)){
+                                actions.add(action(id,"mode","AUTO"));
+                                actions.add(Map.of("deviceId",id,"capability","targetTemperature","useTarget",true,"delaySeconds",0));
+                                actions.add(action(id,"power",true));
+                            }
+                        }
+                    }
+                    case "LIGHT" -> {
+                        if("MANUAL".equals(CareEvents.role(ctx,d))) continue;
+                        away.add(action(id,"power",false));
+                        sleep.add(action(id,"power",false));
+                        if(light.isPresent() && id.equals(light.get().get("id"))) home.add(action(id,"power",true));
+                    }
+                    case "CURTAIN" -> {
+                        home.add(action(id,"position",100));
+                        away.add(action(id,"position",0));
+                        sleep.add(action(id,"position",0));
+                    }
+                }
+            }
+        }
+        var added=new ArrayList<String>();
+        for(String code:List.of("HOME","AWAY","SLEEP")){
+            String name=Map.of("HOME","回家","AWAY","离家","SLEEP","睡眠").get(code);
+            var actions=code.equals("HOME")?home:code.equals("AWAY")?away:sleep;
+            if(actions.isEmpty() || before.stream().anyMatch(s->code.equals(s.get("code")) || name.equals(s.get("name")))) continue;
+            if(actions.size()>30)throw new IllegalArgumentException(name+"的动作超过 30 条，请手动配置");
+            Map<String,Object> trigger=switch(code){
+                case "AWAY" -> Map.of("type","SENSOR","condition","NO_PRESENCE","scope","ALL","minutes",60);
+                case "SLEEP" -> Map.of("type","SCHEDULE","time","22:30");
+                default -> Map.of("type","MANUAL");
+            };
+            validate(Map.of("trigger",trigger,"code",code,"actions",actions));
+            builtin(code,name,trigger,actions);
+            added.add(name);
+        }
+        return Map.of("added",added);
     }
 
     private Map<String,Object> action(Object id,String key,Object value) {
@@ -95,12 +153,37 @@ class SceneService {
         return (Map<String,Object>)value;
     }
 
+    private void normalizeAway(Map<String,Object> scene) {
+        var t=object(scene.get("trigger"));
+        if(!"MANUAL".equals(t.get("type"))) scene.put("trigger",Map.of("type","SENSOR","condition","NO_PRESENCE",
+            "scope","ALL","minutes","SENSOR".equals(t.get("type"))?t.getOrDefault("minutes",60):60));
+    }
+
+    private long vacantSince(Context ctx){
+        var missing=new HashSet<Long>();
+        for(var room:db.rooms())missing.add(care.number(care.field(room,"ID"),"id"));
+        long since=0, now=System.currentTimeMillis();
+        for(var d:care.outputList(db.devices())){
+            if(!"PRESENCE".equals(d.get("type")))continue;
+            Object id=d.get("id");
+            long start=ctx.stamp("vacant:"+id);
+            if(!Boolean.TRUE.equals(d.get("online")) || start==0 || now-ctx.stamp("presenceReport:"+id)>=30000)return 0;
+            missing.remove(care.number(d.get("roomId"),"roomId"));
+            since=Math.max(since,start);
+        }
+        return missing.isEmpty()?since:0;
+    }
+
     private void validate(Map<String,Object> scene) {
         var trigger=object(scene.get("trigger"));
         switch(String.valueOf(trigger.get("type"))) {
             case "MANUAL" -> {}
             case "SCHEDULE" -> CareRuntime.time(trigger.get("time"),"time");
             case "SENSOR" -> {
+                if("AWAY".equals(scene.get("code"))){
+                    CareRuntime.integer(trigger.getOrDefault("minutes",60),"minutes",1,720);
+                    break;
+                }
                 long room=care.number(trigger.get("roomId"),"roomId");
                 care.required(db.room(room),"房间");
                 if(db.roomDevices(room).stream().noneMatch(device->"PRESENCE".equals(care.field(device,"TYPE"))))
@@ -134,8 +217,10 @@ class SceneService {
             if(name.length()>30 || list().stream().anyMatch(row->!row.get("id").equals(id) && name.equalsIgnoreCase(row.get("name").toString())))
                 throw new IllegalArgumentException("场景名称须唯一且不超过30字");
             scene.put("name",name);
+            if(body.containsKey("quick")) scene.put("quick",CareRuntime.bool(body.get("quick"),"quick"));
             scene.put("trigger",body.get("trigger"));
             scene.put("actions",body.get("actions"));
+            if("AWAY".equals(scene.get("code")))normalizeAway(scene);
             validate(scene);
         }
         scene.put("enabled",CareRuntime.bool(toggle?body.get("enabled"):body.getOrDefault("enabled",scene.getOrDefault("enabled",true)),"enabled"));
@@ -147,7 +232,7 @@ class SceneService {
             insert(scene);
             return list().stream().filter(row->code.equals(row.get("code"))).findFirst().orElseThrow();
         }
-        runtime.sql.update("UPDATE scenes SET name=?,scene_json=? WHERE id=?",scene.get("name"),care.encode(scene),id);
+        runtime.repo.updateScene(scene.get("name"),care.encode(scene),id);
         ctx.state.remove("edge:"+id);
         ctx.save();
         return scene;
@@ -157,21 +242,56 @@ class SceneService {
     public void delete(long id) {
         runtime.load(true);
         if(Boolean.TRUE.equals(find(id).get("builtin"))) throw new IllegalArgumentException("预置场景不能删除，可以停用");
-        runtime.sql.update("DELETE FROM scenes WHERE id=?",id);
+        runtime.repo.deleteScene(id);
     }
 
-    private List<Map<String,Object>> executions(String filter,Object... args) {
-        return runtime.sql.query("SELECT result_json FROM scene_executions WHERE "+filter,
+    private List<Map<String,Object>> executions(CareRepository.ExecutionQuery filter,Object... args) {
+        return runtime.repo.executions(filter,
             (rs,index)->care.decode(rs.getString(1)),args);
     }
 
+    void checkDeviceRemoval(long id) {
+        for(var scene:list()) {
+            if(references(scene.get("actions"),id))
+                throw new ApiException(HttpStatus.CONFLICT,"请先从场景「"+scene.get("name")+"」移除该设备");
+        }
+        for(var run:executions(CareRepository.ExecutionQuery.RUNNING)) {
+            if(references(run.get("steps"),id))
+                throw new ApiException(HttpStatus.CONFLICT,"请等待场景「"+run.get("sceneName")+"」执行完毕");
+        }
+    }
+
+    private boolean references(Object steps,long id) {
+        return steps instanceof List<?> list && list.stream().anyMatch(step ->
+            step instanceof Map<?,?> action && String.valueOf(action.get("deviceId")).equals(String.valueOf(id)));
+    }
+
     List<Map<String,Object>> history(long id) {
-        return executions("scene_id=? ORDER BY id DESC LIMIT 10",id);
+        return executions(CareRepository.ExecutionQuery.RECENT,id);
     }
 
     Map<String,Object> execution(String id) {
-        return executions("execution_id=?",id).stream().findFirst()
+        return executions(CareRepository.ExecutionQuery.BY_ID,id).stream().findFirst()
             .orElseThrow(()->new ApiException(HttpStatus.NOT_FOUND,"执行记录不存在"));
+    }
+
+    @Transactional
+    public Map<String,String> check(long id) {
+        var ctx=runtime.load(false);
+        var scene=find(id);
+        var t=object(scene.get("trigger"));
+        String warning="";
+        if("SCHEDULE".equals(t.get("type"))) {
+            if(!ctx.local().toLocalTime().withSecond(0).withNano(0).equals(CareRuntime.time(t.get("time"),"time")))
+                warning="当前不是设定的执行时间";
+        } else if("SENSOR".equals(t.get("type"))) {
+            boolean away="AWAY".equals(scene.get("code"));
+            String room=String.valueOf(t.get("roomId"));
+            long since=away?vacantSince(ctx):ctx.stamp(("PRESENCE".equals(t.get("condition"))?"present:":"empty:")+room);
+            if(since==0 || ctx.millis()-since<care.number(t.getOrDefault("minutes",0),"minutes")*60000)
+                warning=away?"尚未确认全屋连续无人，请确认家中无人":"传感器条件或持续时长尚未满足";
+        }
+        return Map.of("warning",warning);
     }
 
     @Transactional
@@ -184,9 +304,11 @@ class SceneService {
 
     private Map<String,Object> start(Map<String,Object> scene,Context ctx,String trigger,String user) {
         if(!Boolean.TRUE.equals(scene.get("enabled"))) throw new ApiException(HttpStatus.CONFLICT,"场景已停用");
-        var active=executions("scene_id=? AND running=true",scene.get("id"));
+        var active=executions(CareRepository.ExecutionQuery.ACTIVE_SCENE,scene.get("id"));
         if(!active.isEmpty()) return active.getFirst();
         if(Boolean.TRUE.equals(scene.get("builtin"))) {
+            if("AWAY".equals(ctx.state.get("scene")) && !"AWAY".equals(scene.get("code")))
+                ctx.state.put("activity",ctx.millis());
             ctx.state.put("scene",scene.get("code"));
             ctx.state.put("sceneAt",ctx.millis());
         }
@@ -195,6 +317,9 @@ class SceneService {
         for(Object raw:(List<?>)scene.get("actions")) {
             var step=new LinkedHashMap<>(object(raw));
             due+=care.number(step.getOrDefault("delaySeconds",0),"delaySeconds")*1000;
+            if("SLEEP".equals(scene.get("code")) && "brightness".equals(step.get("capability"))
+                && Habits.preference(ctx,step.get("deviceId")) instanceof Number brightness)
+                step.put("value",brightness.intValue());
             step.put("dueAt",due);
             step.put("index",steps.size());
             step.put("status","WAITING");
@@ -209,7 +334,7 @@ class SceneService {
         Map<String,Object> result=new LinkedHashMap<>(Map.of("executionId",id,"sceneId",scene.get("id"),
             "sceneName",scene.get("name"),"status","RUNNING","trigger",trigger,"triggeredBy",user,
             "startedAt",ctx.now.toString(),"steps",steps,"summary","正在执行"));
-        runtime.sql.update("INSERT INTO scene_executions(execution_id,scene_id,running,result_json) VALUES(?,?,true,?)",id,scene.get("id"),care.encode(result));
+        runtime.repo.insertExecution(id,scene.get("id"),care.encode(result));
         advance(result,ctx);
         return result;
     }
@@ -268,16 +393,17 @@ class SceneService {
             result.put("finishedAt",ctx.now.toString());
             result.put("summary","共 "+steps.size()+" 条动作，成功 "+success+" 条 "+String.join("、",failures));
         }
-        runtime.sql.update("UPDATE scene_executions SET running=?,result_json=? WHERE execution_id=?",running,care.encode(result),result.get("executionId"));
+        runtime.repo.updateExecution(running,care.encode(result),result.get("executionId"));
     }
 
     void tick(Context ctx) {
-        for(var result:executions("running=true")) advance(result,ctx);
+        for(var result:executions(CareRepository.ExecutionQuery.RUNNING)) advance(result,ctx);
         var now=ctx.local();
         long previous=ctx.stamp("checked");
         ctx.state.put("checked",ctx.millis());
         for(var scene:list()) {
             if(!Boolean.TRUE.equals(scene.get("enabled"))) continue;
+            if("AWAY".equals(ctx.state.get("scene")) && "SLEEP".equals(scene.get("code"))) continue;
             var trigger=object(scene.get("trigger"));
             String type=trigger.get("type").toString();
             String key="edge:"+scene.get("id");
@@ -290,9 +416,9 @@ class SceneService {
                     ctx.state.put(key,at);
                 }
             } else if(type.equals("SENSOR")) {
-                String room=trigger.get("roomId").toString();
+                String room=String.valueOf(trigger.get("roomId"));
                 boolean present="PRESENCE".equals(trigger.get("condition"));
-                long since=ctx.stamp((present?"present:":"empty:")+room);
+                long since="AWAY".equals(scene.get("code"))?vacantSince(ctx):ctx.stamp((present?"present:":"empty:")+room);
                 boolean match=since>0 && ctx.millis()-since>=care.number(trigger.getOrDefault("minutes",0),"minutes")*60000;
                 if(match && !Boolean.TRUE.equals(ctx.state.get(key))) start(scene,ctx,type,"system");
                 ctx.state.put(key,match);

@@ -22,6 +22,8 @@ export type RightTab = "inspect" | "list" | "scene" | "care" | "alerts";
 
 export interface HouseState {
   session: Session | null;
+  preparing?: boolean;
+  shared: boolean;
   types: FurnitureType[];
   devices: Device[];
   samples: RoomSample[];
@@ -36,7 +38,7 @@ export interface HouseState {
   command: CommandView | null;
   toast: Toast | null;
   rightTab: RightTab;
-  roomDraft: { x: number; y: number; w: number; h: number } | null;
+  roomDraft: { polygon?: [number,number][]; x: number; y: number; w: number; h: number } | null;
   problems: LayoutProblem[] | null;
   importOpen: boolean;
   /** 物品清单的筛选条件（导出按当前筛选） */
@@ -64,6 +66,7 @@ let toastTimer: number | undefined;
 
 export const useHouseStore = create<HouseState>((set) => ({
   session: null,
+  shared: false,
   types: [],
   devices: [],
   samples: [],

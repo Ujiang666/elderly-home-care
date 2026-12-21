@@ -13,15 +13,25 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const out = mkdtempSync(join(tmpdir(), "ehc-test-"));
 await build({
-  stdin: { contents: 'export * from "./src/api/mockBackend.ts"; export * from "./src/api/careRules.ts";', resolveDir: join(here, ".."), loader: "ts" },
+  stdin: { contents: 'export * from "./src/bridge/polygon.ts"; export * from "./src/api/mockBackend.ts"; export * from "./src/api/careRules.ts";', resolveDir: join(here, ".."), loader: "ts" },
   bundle: true,
   format: "esm",
   platform: "node",
   outfile: join(out, "m.mjs"),
   logLevel: "error",
 });
-const { MockBackend, computeTarget, decide } = await import(pathToFileURL(join(out, "m.mjs")).href);
+const { outline, contains, fits, overlaps, itemFits, MockBackend, computeTarget, decide } = await import(pathToFileURL(join(out, "m.mjs")).href);
 rmSync(out, { recursive: true, force: true });
+
+test("L 形房间允许凹口贴边建房，拒绝越界和交叉",()=>{
+  const room=outline([[0,0],[200,0],[200,100],[100,100],[100,200],[0,200]]);
+  assert.equal(contains(room,150,150),false);
+  assert.equal(fits(room,[190,90],[90,190]),false);
+  assert.equal(itemFits(room,{x:95,y:95,w:40,h:40,rotation:45}),false);
+  assert.equal(overlaps(room,{x:100,y:100,w:100,h:100}),false);
+  assert.equal(overlaps(room,{x:99,y:100,w:100,h:100}),true);
+  assert.throws(()=>outline([[0,0],[200,200],[0,200],[150,0]]));
+});
 
 function setup(autoExecute = true) {
   const b = new MockBackend({ autoExecute, sceneStepGapMs: 0 });
@@ -66,7 +76,7 @@ test("目标温度：季节区间 ∩ 舒适区间，睡眠场景放宽，限制
   assert.equal(computeTarget({ season: "SUMMER", outdoorTemperature: 30, comfortMin: 18, comfortMax: 30 }).target, 27);
   assert.equal(computeTarget({ season: "SUMMER", outdoorTemperature: 30, comfortMin: 18, comfortMax: 30, scene: "SLEEP" }).target, 28);
   const odd = computeTarget({ season: "SUMMER", comfortMin: 20, comfortMax: 22 });
-  assert.ok(odd.target >= 20 && odd.target <= 22, "无交集时以舒适区间为准");
+  assert.equal(odd.target, 24, "无交集时取最近的季节边界");
 });
 
 test("1℃ 滞回：区间内保持、只下发与实际状态不同的能力、先设模式后开机", () => {

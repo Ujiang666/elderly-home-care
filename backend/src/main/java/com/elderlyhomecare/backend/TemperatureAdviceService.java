@@ -30,20 +30,34 @@ public class TemperatureAdviceService {
         double low=Math.max(min,winter?18:summer?24:20);
         double high=Math.min(max,winter?22:summer?28:26);
         if(low>high) {
-            low=min;
-            high=max;
-            reasons.add("季节建议与舒适区间不重叠，采用家人设定的舒适区间");
+            low=high=Math.clamp(min,winter?18.0:summer?24.0:20.0,winter?22.0:summer?28.0:26.0);
+            reasons.add("舒适区间 "+min+"～"+max+"℃ 与季节范围无交集，取最近的季节边界 "+low+"℃");
         }
         result.put("band",Map.of("min",low,"max",high));
         double value=(low+high)/2;
-        if(winter) value=low+1+(outside<=0?0.5:0);
-        if(summer) value=high-1-(outside>=35?0.5:0);
+        if(winter) value=(low+high)/2+(outside<=0?0.5:outside>=12?-0.5:0);
+        if(summer) value=(low+high)/2-(outside>=35?0.5:outside<=25?-0.5:0);
         reasons.add((winter?"冬季":summer?"夏季":"春秋季")+"室外 "+outside+"℃，调节区间 "+low+"～"+high+"℃");
+        if(input.get("temperature") instanceof Number reading && Boolean.TRUE.equals(input.get("sensorOnline")) && Boolean.FALSE.equals(input.get("stale"))) {
+            double delta=reading.doubleValue()-Math.clamp(value,low,high);
+            double adjust=delta<=-2?0.5:delta>=2?-0.5:0;
+            value+=adjust;
+            if(input.get("humidity") instanceof Number rh && rh.doubleValue()>((Number)input.get("humidityThreshold")).doubleValue()) {
+                double correction=winter?0.5:summer?-0.5:delta<0?0.5:-0.5;
+                value+=correction;
+                if(correction!=0) reasons.add("湿度 "+rh+"% 超过除湿阈值，目标温度修正 "+correction+"℃");
+            }
+            reasons.add("室温 "+reading+"℃，与基准相差至少 2℃ 时反向补偿 0.5℃，本次修正 "+adjust+"℃");
+        }
         if("SLEEP".equals(input.get("scene")) && (winter||summer)) {
             value+=winter?-1:1;
             reasons.add("睡眠时冬季下调、夏季上调 1℃，限制在调节区间内");
         }
-        double target=Math.clamp(Math.round(Math.clamp(value,low,high)*2)/2.0,16,30);
+        if("SLEEP".equals(input.get("scene")) && input.get("sleepPreference") instanceof Number preference) {
+            value=preference.doubleValue();
+            reasons.add("睡眠偏好 "+value+"℃，按当前季节和舒适范围限温");
+        }
+        double target=Math.clamp(Math.round(value*2)/2.0,low,high);
         reasons.add("目标 "+target+"℃，滞回 ±1℃");
         return target;
     }
@@ -64,6 +78,7 @@ public class TemperatureAdviceService {
         result.put("hysteresis",1);
         var comfort=ctx.comfort(room);
         input.putAll(service.output(db.environment()));
+        input.put("lightLevel",ctx.roomLight(room,service.number(input.get("lightLevel"),"lightLevel")));
         input.put("roomId",room);
         input.put("comfortMin",comfort.get("minTemperature"));
         input.put("comfortMax",comfort.get("maxTemperature"));
@@ -72,15 +87,16 @@ public class TemperatureAdviceService {
         result.put("manualOverrideUntil",comfort.get("manualOverrideUntil"));
         var reasons=new ArrayList<String>();
         if(ctx.state.containsKey("expired:"+room)) reasons.add("手动接管已到期，按最新读数重新判断");
-        double target=target(input,result,reasons);
-        result.put("targetTemperature",target);
-        result.put("suggestedTargetTemperature",target);
 
-        var sample=db.latestSample(room);
+        input.put("humidityThreshold",ctx.setting("humidityHigh"));
         var devices=service.outputList(db.roomDevices(room));
-        var sensor=devices.stream().filter(d->"SENSOR".equals(d.get("type")) &&
-            (sample==null || d.get("id").equals(service.field(sample,"SENSOR_ID")))).findFirst().orElse(Map.of());
-        var ac=devices.stream().filter(d->"AC".equals(d.get("type"))).findFirst().orElse(Map.of());
+        var sensor=ctx.primary(room,"SENSOR",devices);
+        var ac=ctx.primary(room,"AC",devices);
+        if(!ac.isEmpty()) input.put("sleepPreference",Habits.preference(ctx,ac.get("id")));
+        var sample=sensor.isEmpty()?null:db.sensorSample(room,service.number(sensor.get("id"),"sensor"));
+        result.put("sensorId",sensor.get("id"));
+        result.put("sampleId",sample==null?0:service.field(sample,"ID"));
+        result.put("ranges",comfort.get("ranges"));
         boolean online=Boolean.TRUE.equals(ac.get("online"));
         boolean sensorOnline=Boolean.TRUE.equals(sensor.get("online"));
         var state=service.decode(ac.getOrDefault("stateJson","{}").toString());
@@ -90,9 +106,12 @@ public class TemperatureAdviceService {
         var humidity=sample==null?null:(Number)service.field(sample,"HUMIDITY");
         input.put("temperature",temp);
         input.put("humidity",humidity);
-        input.put("sampledAt",sampled);
         input.put("sensorOnline",sensorOnline);
         input.put("stale",stale);
+        double target=target(input,result,reasons);
+        result.put("targetTemperature",target);
+        result.put("suggestedTargetTemperature",target);
+        input.put("sampledAt",sampled);
         input.put("acState",state);
         result.put("acDeviceId",ac.get("id"));
         result.put("acOnline",online);
@@ -138,11 +157,27 @@ public class TemperatureAdviceService {
         if(!ac.isEmpty()) {
             long id=service.number(ac.get("id"),"id");
             if(dispatch && !desired.isEmpty() && db.outstanding(id)==0) {
+                String batch="autoBatch:"+id;
+                String failures="autoFailures:"+id;
+                if(ctx.state.remove(batch) instanceof List<?> previous) {
+                    boolean failed=previous.stream().map(key->db.command(key.toString()))
+                        .anyMatch(cmd->cmd==null || !"SUCCESS".equals(service.field(cmd,"STATUS")));
+                    ctx.state.put(failures,failed?ctx.stamp(failures)+1:0);
+                }
+                var sent=new java.util.ArrayList<String>();
                 desired.forEach((cap,value)->{
                     Object current=state.get(cap);
                     if(value instanceof Number number && current instanceof Number old && number.doubleValue()==old.doubleValue()) return;
-                    if(!value.equals(current)) service.submit(id,Map.of("capability",cap,"value",value));
+                    if(!value.equals(current)) {
+                        var submitted=service.submit(id,Map.of("capability",cap,"value",value));
+                        sent.add(service.field(submitted,"REQUEST_ID").toString());
+                    }
                 });
+                if(!sent.isEmpty()) ctx.state.put(batch,sent);
+                else ctx.state.remove(failures);
+            } else if(dispatch && desired.isEmpty()) {
+                ctx.state.remove("autoFailures:"+id);
+                ctx.state.remove("autoBatch:"+id);
             }
             var latest=db.latestCommand(id);
             if(latest!=null) {

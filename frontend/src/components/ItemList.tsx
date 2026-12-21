@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { MoreHorizontal } from "lucide-react";
+import { Fragment, useState } from "react";
 import { deviceVisual } from "../bridge/deviceVisual";
 import { api } from "../api/client";
 import { loadHouse } from "../bridge/persistence";
@@ -38,17 +39,51 @@ export function filterItems(layout: Layout, types: FurnitureType[], f: ListFilte
 
 export default function ItemList(p: Props) {
   const [chosenType, setChosenType] = useState("");
+  const [selectedDevice, chooseDevice] = useState("");
+  const [editing,edit]=useState<"name"|"room"|null>(null);
+  const [placement,setPlacement]=useState("全部物品");
+  function close(){chooseDevice("");edit(null);}
   const [adding, setAdding] = useState(false);
   const [busy, setBusy] = useState(false);
   const dirty = useHouseStore(s => s.dirty || s.saving);
   const typeOf = (id: string) => p.types.find((t) => t.typeId === id);
   const roomOf = (id: string) => p.layout.rooms.find((r) => r.id === id);
-  const rows = filterItems(p.layout, p.types, p.filter);
-  const set = (patch: Partial<ListFilter>) => p.onFilter({ ...p.filter, ...patch });
+  const placed=new Set(p.layout.furniture.map(f=>f.deviceId));
+  const unplaced=p.devices.filter(d=>!placed.has(d.deviceId)).map(d=>({
+    id:"unplaced-"+d.deviceId,deviceId:d.deviceId,roomId:d.roomId,name:d.name,
+    typeId:p.types.find(t=>t.deviceType===d.typeId)?.typeId ?? d.typeId
+  }));
+  type Row = FurnitureItem | typeof unplaced[number];
+  const rows: Row[] = placement==="未布放" ? [] : filterItems(p.layout,p.types,p.filter);
+  if(placement!=="已布放") {
+    const {roomId,cat,q}=p.filter;
+    for(const d of unplaced){
+      const t=typeOf(d.typeId);
+      if((roomId==="all"||d.roomId===roomId)&&(cat==="全部"||cat===t?.category)
+        && [d.name,t?.name,t?.category,d.typeId].join(" ").toLowerCase().includes(q.trim().toLowerCase())) rows.push(d);
+    }
+  }
+  const set = (patch: Partial<ListFilter>) => {close();p.onFilter({ ...p.filter, ...patch });};
+  async function change(d:Device,mode:"name"|"room"|"delete",value="",isPlaced=false){
+    if(busy||dirty)return;
+    if(mode==="delete"&&!confirm("永久删除「"+d.name+"」？设备、布放位置、采样、历史状态及指令记录都将被删除，无法撤销。"))return;
+    if(mode==="room"&&value!==d.roomId&&isPlaced&&!confirm("更换房间后需在新房间重新布放，确定继续？"))return;
+    setBusy(true);
+    try{
+      if(mode==="delete")await api.deleteDevice(d.deviceId);
+      else await api.updateDevice(d.deviceId,mode==="name"?value.trim():d.name,Number(mode==="room"?value:d.roomId));
+      close();
+      if(await loadHouse())notify(mode==="delete"?"设备已删除":"设备已更新");
+    }catch(error){notify(error instanceof Error?error.message:"操作失败","error");}
+    finally{setBusy(false);}
+  }
 
   return (
     <div className="panel-body item-panel">
-      {!p.readOnly && !adding && <button className="primary" onClick={() => setAdding(!adding)} disabled={busy}>新增物品 / 设备</button>}
+      {!adding && <div className="inventory-head">
+        {!p.readOnly && <button className="primary" onClick={()=>{close();setAdding(true)}} disabled={busy}>新增物品 / 设备</button>}
+        <span className="muted-s">共 {rows.length} 件</span>
+      </div>}
       {adding && <form className="filters item-create" onSubmit={async e => {
         e.preventDefault();
         if (busy || dirty) return;
@@ -59,7 +94,7 @@ export default function ItemList(p: Props) {
         try {
           if (type.deviceType) await api.createDevice(Number(fields.get("room")), type.deviceType, String(fields.get("name")).trim());
           else await api.createItem({name:String(fields.get("name")).trim(), type:type.typeId, roomId:Number(fields.get("room")), x:Number(fields.get("x")), y:Number(fields.get("y")), createDevice:!!type.deviceType});
-          setAdding(false);
+          setAdding(false);setPlacement("全部物品");
           p.onFilter({q:"", roomId:"all", cat:"全部"});
           if (await loadHouse()) notify(type.deviceType ? "设备已新增，请从设备库拖入所选房间" : "物品已保存");
         } catch (error) { notify(error instanceof Error ? error.message : "新增失败", "error"); }
@@ -91,7 +126,9 @@ export default function ItemList(p: Props) {
             </option>
           ))}
         </select>
-        <div className="badge center">共 {rows.length} 件</div>
+        <select aria-label="布放状态" value={placement} onChange={e=>{close();setPlacement(e.target.value)}}>
+          {["全部物品","已布放","未布放"].map(label=><option key={label}>{label}</option>)}
+        </select>
       </div>
 
       <table className="list">
@@ -111,17 +148,20 @@ export default function ItemList(p: Props) {
             const t = typeOf(f.typeId);
             const d = f.deviceId ? p.devices.find((x) => x.deviceId === f.deviceId) : undefined;
             const status = d && deviceVisual(d.typeId, d, p.samples.find(s => s.roomId === d.roomId));
+            const onMap="x" in f;
+            const expanded=d && d.deviceId===selectedDevice;
             return (
-              <tr key={f.id} className={p.selectedId === f.id ? "sel" : ""} onClick={() => p.onSelect(f.id)} title="点击在平面图上定位">
+              <Fragment key={f.id}>
+              <tr className={p.selectedId===f.id || expanded ? "sel":""} onClick={()=>{if(onMap)p.onSelect(f.id);else if(d&&!p.readOnly){edit(null);chooseDevice(expanded?"":d.deviceId)}}} title={onMap?"点击在平面图上定位":"尚未放入户型"}>
                 <td>
-                  <img className="thumb" src={sketchDataUrl(f.typeId, t?.category ?? "家具")} alt="" width={18} height={18} />
+                  <img className="thumb" src={t?.sketch || sketchDataUrl(f.typeId, t?.category ?? "家具")} alt="" width={18} height={18} />
                   {f.name ?? t?.name}
-                  {!/^\d+$/.test(f.id) && <span className="new-tag">未保存</span>}
+                  {onMap && !/^\d+$/.test(f.id) && <span className="new-tag">未保存</span>}
                 </td>
                 <td>{t?.category}</td>
                 <td>{roomOf(f.roomId)?.name ?? f.roomId}</td>
                 <td>
-                  {room ? <small>左 {Math.round(f.x - f.w / 2 - room.x)} cm<br/>上 {Math.round(f.y - f.h / 2 - room.y)} cm</small> : "—"}
+                  {!onMap ? <small className="muted-s">未布放</small> : room ? <small>左 {Math.round(f.x - f.w / 2 - room.x)} cm<br/>上 {Math.round(f.y - f.h / 2 - room.y)} cm</small> : "—"}
                 </td>
                 <td>{d && status ? (
                   <span className="item-device-state" tabIndex={0} aria-describedby={`device-state-${f.id}`} data-online={d.online}>
@@ -131,24 +171,37 @@ export default function ItemList(p: Props) {
                 ) : f.deviceId ? `#${f.deviceId}` : "—"}</td>
                 {!p.readOnly && (
                   <td>
-                    <button
-                      className="link danger"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        p.onDelete(f.id);
-                      }}
-                    >
-                      删除
-                    </button>
+                    {d ? <button className="link device-more" aria-label={d.name+"更多操作"} title="更多操作" aria-expanded={!!expanded}
+                      disabled={busy} onClick={e=>{e.stopPropagation();edit(null);chooseDevice(expanded?"":d.deviceId)}}>
+                      <MoreHorizontal size={18}/></button> :
+                      <button className="link danger" onClick={e=>{e.stopPropagation();p.onDelete(f.id)}}>{f.deviceId?"移出":"删除"}</button>}
                   </td>
                 )}
               </tr>
+              {d && expanded && !p.readOnly && <tr><td colSpan={6} className="inventory-tools">
+                {editing ? <form onSubmit={e=>{
+                  e.preventDefault();
+                  void change(d,editing,String(new FormData(e.currentTarget).get("value")),onMap);
+                }}>
+                  {editing==="name"?<input name="value" aria-label="设备名称" defaultValue={d.name} maxLength={100} required autoFocus/>:
+                    <select name="value" aria-label="所属房间" defaultValue={d.roomId}>{p.layout.rooms.filter(r=>/^\d+$/.test(r.id)).map(r=><option key={r.id} value={r.id}>{r.name}</option>)}</select>}
+                  <button className="link" disabled={busy} type="button" onClick={()=>edit(null)}>取消</button>
+                  <button className="primary" disabled={dirty||busy}>保存</button>
+                </form> : <div>
+                  <button disabled={dirty||busy} onClick={()=>edit("name")}>修改名称</button>
+                  <button disabled={dirty||busy} onClick={()=>edit("room")}>更换房间</button>
+                  {onMap && <button disabled={busy} onClick={()=>{close();p.onDelete(f.id)}}>移出户型</button>}
+                  <button className="danger" disabled={dirty||busy} onClick={()=>void change(d,"delete")}>永久删除</button>
+                </div>}
+                {dirty && <small>请先保存布局，再修改或永久删除设备</small>}
+              </td></tr>}
+              </Fragment>
             );
           })}
           {rows.length === 0 && (
             <tr>
               <td colSpan={6} className="empty">
-                {p.layout.furniture.length === 0 ? "还没有物品：从左侧家具库拖一个到平面图上" : "没有匹配的物品"}
+                {p.layout.furniture.length === 0 && !p.devices.length ? "还没有物品：从左侧家具库拖一个到平面图上" : "没有匹配的物品"}
               </td>
             </tr>
           )}

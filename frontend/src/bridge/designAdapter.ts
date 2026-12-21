@@ -19,6 +19,7 @@ export interface DesignObject {
   id: string;
   type: DesignType;
   roomId?: string;
+  polygon?: [number,number][];
   name?: string;
   zIndex?: number;
   x?: number;
@@ -112,7 +113,7 @@ export function layoutToObjects(layout: Layout, types: FurnitureType[]): DesignO
   const objs: DesignObject[] = [];
   layout.rooms.forEach((r, i) =>
     // 房间和家具的数据库编号可能相同，画布使用独立的房间标识。
-    objs.push({ id: `room:${r.id}`, roomId: r.id, type: "room", name: r.name, x: r.x + r.w / 2, y: r.y + r.h / 2, width: r.w, height: r.h, color: ROOM_COLORS[i % ROOM_COLORS.length], zIndex: -1000 + i, locked: true }),
+    objs.push({ id: `room:${r.id}`, roomId: r.id, polygon:r.polygon, type: "room", name: r.name, x: r.x + r.w / 2, y: r.y + r.h / 2, width: r.w, height: r.h, color: ROOM_COLORS[i % ROOM_COLORS.length], zIndex: -1000 + i, locked: true }),
   );
   let z = 0;
   for (const w of layout.walls) objs.push({ id: w.id, type: "wall", name: "墙体", start: [w.x1, w.y1], end: [w.x2, w.y2], thickness: w.thickness, zIndex: z++ });
@@ -128,12 +129,13 @@ export function roomsOf(objects: DesignObject[]): Room[] {
     .map((o) => {
       const w = Math.round(n(o.width, 100));
       const h = Math.round(n(o.height, 100));
-      return { id: o.roomId ?? o.id, name: o.name ?? "房间", x: Math.round(n(o.x) - w / 2), y: Math.round(n(o.y) - h / 2), w, h };
+      return { polygon:o.polygon, id: o.roomId ?? o.id, name: o.name ?? "房间", x: Math.round(n(o.x) - w / 2), y: Math.round(n(o.y) - h / 2), w, h };
     });
 }
 
+import {contains} from "./polygon";
 export function roomAt(rooms: Room[], x: number, y: number): Room | undefined {
-  return rooms.find((r) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h);
+  return rooms.find((r) => contains(r,x,y));
 }
 
 /** Home3D 设计对象 → 整屋布局（保存前调用；房间归属按中心点重新计算） */

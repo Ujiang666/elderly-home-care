@@ -1,3 +1,5 @@
+import {contains} from '../../../bridge/polygon';
+import {useOutline} from '../../../bridge/useOutline';
 import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { ContactShadows, Grid, Line, OrbitControls } from '@react-three/drei';
@@ -128,10 +130,24 @@ function Bathtub3D({ w, d, h }) {
 
 function Toilet3D({ w, d }) {
   return (
-    <mesh position={[0, 0.2, 0.05]} castShadow>
-      <boxGeometry args={[w / SCALE, 0.4, d / SCALE * 0.7]} />
-      <meshStandardMaterial color="#F3F4F6" roughness={0.2} />
-    </mesh>
+    <group scale={[w/SCALE, 0.75, d/SCALE]}>
+      <mesh position={[0,0.5,-0.37]} castShadow>
+        <boxGeometry args={[0.96,1,0.26]} />
+        <meshStandardMaterial color="#e4ebf2" roughness={0.25}/>
+      </mesh>
+      <mesh position={[0,0.24,0.1]} scale={[1,1,0.78]} castShadow>
+        <cylinderGeometry args={[0.49,0.29,0.48,32]}/>
+        <meshStandardMaterial color="#f8fafc"/>
+      </mesh>
+      <mesh position={[0,0.488,0.1]} rotation={[-Math.PI/2,0,0]} scale={[1,0.78,1]}>
+        <circleGeometry args={[0.37,32]}/>
+        <meshStandardMaterial color="#91abba"/>
+      </mesh>
+      <mesh position={[0,0.51,0.1]} rotation={[-Math.PI/2,0,0]} scale={[1,0.78,0.45]}>
+        <torusGeometry args={[0.41,0.085,12,36]}/>
+        <meshStandardMaterial color="#ffffff"/>
+      </mesh>
+    </group>
   );
 }
 
@@ -318,12 +334,13 @@ function Sensor3D({ w, vis }) {
 function RoomFloor({ room }) {
   const w = (room.width || 0) / SCALE;
   const d = (room.height || 0) / SCALE;
+  const shape=useMemo(()=>room.polygon && new THREE.Shape(room.polygon.map(([x,y])=>new THREE.Vector2(x/SCALE-w/2,d/2-y/SCALE))),[room.polygon,w,d]);
   const cx = (room.x || 0) / SCALE;
   const cz = (room.y || 0) / SCALE;
   return (
     <group position={[cx, 0, cz]}>
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.004, 0]} receiveShadow>
-        <planeGeometry args={[w, d]} />
+        {shape ? <shapeGeometry args={[shape]}/> : <planeGeometry args={[w, d]} />}
         <meshStandardMaterial color={room.color || '#38BDF8'} transparent opacity={0.16} roughness={0.9} />
       </mesh>
     </group>
@@ -395,7 +412,7 @@ function DraggableObject({ obj, isSelected, onClick, onGrabStart, onDragStart, o
   const tableLamp = obj.subType === 'light' && /床头|台灯|落地/.test(obj.name || '');
   const elevation = obj.elevation ?? 0;
 
-  const fixedHeight = { bed: 50, light: tableLamp ? 60 : 10, ac: 30, sensor: 12 }[obj.subType];
+  const fixedHeight = { toilet: 75, bed: 50, light: tableLamp ? 60 : 10, ac: 30, sensor: 12 }[obj.subType];
   const verticalScale = fixedHeight ? depth / fixedHeight : 1;
   const getModel = () => {
     switch (obj.subType) {
@@ -578,7 +595,7 @@ function SceneContent({ zoomAction, setZoomPercent, objects, selectedIds, select
   const { readOnly, showDeviceLayer, nightMode } = useUIStore();
   const deviceById = useMemo(() => new Map(devices.map((d) => [d.deviceId, d])), [devices]);
   const rooms = useMemo(() => objects.filter((o) => o.type === 'room'), [objects]);
-  const roomAt = (o) => rooms.find((r) => Math.abs((o.x || 0) - r.x) <= r.width / 2 && Math.abs((o.y || 0) - r.y) <= r.height / 2);
+  const roomAt = (o) => rooms.find((r) => contains({x:r.x-r.width/2,y:r.y-r.height/2,w:r.width,h:r.height,polygon:r.polygon},o.x,o.y));
   const bounds = useMemo(() => {
     if (rooms.length === 0) return null;
     const minX = Math.min(...rooms.map((r) => r.x - r.width / 2));
@@ -722,6 +739,7 @@ export default function Canvas3D({ projectDrop }) {
   const { objects, selectedIds, selectObject, clearSelection, updateObject, _pushHistory } = useDesignStore();
   const { readOnly, isDrawingRoom, isDrawingWall, isMeasuring, measurePoints, setMeasurePoints } = useUIStore();
   const tool = readOnly ? null : isDrawingRoom ? 'room' : isDrawingWall ? 'wall' : isMeasuring ? 'measure' : null;
+  const outline=useOutline(tool==='wall',objects);
   const [draft, setDraft] = useState(null);
   useEffect(() => { setDraft(null); }, [tool]);
   const floorPoint = (event) => {
@@ -749,6 +767,7 @@ export default function Canvas3D({ projectDrop }) {
       }
       return;
     }
+    if(tool==='wall' && !draft && outline.advance(end))return;
     if (tool === 'wall' && draft) {
       if (Math.hypot(end[0] - draft.start[0], end[1] - draft.start[1]) <= 5) return;
       if (wallFitsRoom(objects, draft.start, end)) {
@@ -772,7 +791,8 @@ export default function Canvas3D({ projectDrop }) {
     if (problem) notify(problem, 'error');
     else useHouseStore.getState().set({ roomDraft: rect });
   };
-  let preview = [];
+  let preview = outline.points.map(([x,y])=>[x/SCALE,0.04,y/SCALE]);
+  if(preview.length===1)preview.push([preview[0][0],0.18,preview[0][2]]);
   if (tool && draft) {
     const { start, end } = draft;
     const corners = tool === 'room' ? [start, [end[0], start[1]], end, [start[0], end[1]], start] : [start, end];
@@ -787,7 +807,7 @@ export default function Canvas3D({ projectDrop }) {
   const labels = useMemo(() => {
     if (!showDeviceLayer) return [];
     const rooms = objects.filter((o) => o.type === 'room');
-    const roomOf = (o) => rooms.find((r) => Math.abs((o.x || 0) - r.x) <= r.width / 2 && Math.abs((o.y || 0) - r.y) <= r.height / 2);
+    const roomOf = (o) => rooms.find((r) => contains({x:r.x-r.width/2,y:r.y-r.height/2,w:r.width,h:r.height,polygon:r.polygon},o.x,o.y));
     const list = rooms.map((r) => {
       const smp = samples.find((x) => x.roomId === (r.roomId ?? r.id));
       return {

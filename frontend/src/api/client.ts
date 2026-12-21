@@ -49,6 +49,22 @@ export class ConflictError extends ApiError {
 }
 
 // ---------------- 传输层 ----------------
+let revision = "";
+export const currentRevision = () => revision;
+export function householdPrefix(){
+  const id=sessionStorage.getItem("home.slot") || "";
+  return /^[1-8]$/.test(id)?"/homes/"+id:"";
+}
+export type HomeEntry={id:number;owner:string;role:"child"|"elder"};
+export async function directory(action:string,body?:object):Promise<any>{
+  const r=await fetch("/api/households"+action,{
+    method:body?"POST":"GET", headers:{"Content-Type":"application/json","X-Requested-With":"XMLHttpRequest"},
+    body:body?JSON.stringify(body):undefined
+  });
+  const data=await r.json();
+  if(!r.ok) throw new Error(errorText(r.status,data));
+  return data;
+}
 let auth: { username: string; password: string } | null = null;
 
 let mock: MockBackend | null = null;
@@ -87,7 +103,7 @@ async function request<T>(method: string, path: string, body?: unknown, as?: str
   if (auth) headers.Authorization = "Basic " + btoa(unescape(encodeURIComponent(`${auth.username}:${auth.password}`)));
   let res: Response;
   try {
-    res = await fetch(`/api${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    res = await fetch(householdPrefix()+`/api${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   } catch {
     throw new ApiError(0, "无法连接后端服务，请确认 Spring Boot 已在 8080 端口启动");
   }
@@ -121,7 +137,7 @@ function errorText(status: number, body: unknown): string {
 }
 
 // ---------------- 业务接口 ----------------
-const COMMAND_POLL_MS = 500;
+const COMMAND_POLL_MS = 100;
 const COMMAND_WAIT_MS = 30_000; // 后端 10 s 超时 × 最多 2 次 + 余量
 const SCENE_WAIT_MS = 60_000;
 
@@ -157,6 +173,10 @@ export const api = {
   },
 
   async restoreSession(): Promise<Session | null> {
+    if(!USE_MOCK && householdPrefix()){
+      try {await directory("/open",{id:Number(sessionStorage.getItem("home.slot"))});}
+      catch {return null;}
+    }
     if (USE_MOCK) {
       const role = sessionStorage.getItem("ehc.mock.role");
       if (role !== "child" && role !== "elder") return null;
@@ -175,12 +195,28 @@ export const api = {
     auth = null;
   },
 
-  async registerTemplate(body: {code:string; name:string; category:string; defaultWidth:number; defaultHeight:number; modelHeight:number; elevation:number; deviceType?:string; capabilities?:Record<string, unknown>}) {
+  async deleteTemplate(code:string) {
+    await request("DELETE","/furniture-types/"+enc(code));
+  },
+
+  async registerTemplate(body: {code:string; name:string; category:string; defaultWidth:number; defaultHeight:number; modelHeight:number; elevation:number; deviceType?:string; capabilities?:Record<string, unknown>; sketch?:string}) {
     const row = await request<BackendFurnitureType>("POST", "/furniture-types", body);
     return toFurnitureTypes([row], body.deviceType ? [{code:body.deviceType, capabilitiesJson:JSON.stringify(body.capabilities)}] : [])[0];
   },
 
-  async loadHouse(): Promise<HouseData> {
+  async loadHouse(details = true): Promise<HouseData> {
+    if (!USE_MOCK && details) {
+      const [snapshot,ft,dt,devices] = await Promise.all([
+        request<{revision:string;rooms:BackendRoom[];furniture:BackendFurniture[]}>("GET","/house-layout"),
+        request<BackendFurnitureType[]>("GET","/furniture-types"),
+        request<BackendDeviceType[]>("GET","/device-types"),
+        api.listDevices()
+      ]);
+      const byRoom = new Map(snapshot.rooms.map(r=>[r.id,snapshot.furniture.filter(f=>f.roomId===r.id)]));
+      revision=snapshot.revision;
+      return {types:toFurnitureTypes(ft,dt),layout:toLayout(snapshot.rooms,byRoom),devices};
+    }
+    revision="";
     const [rooms, ftypes, dtypes, devices] = await Promise.all([
       request<BackendRoom[]>("GET", "/rooms"),
       request<BackendFurnitureType[]>("GET", "/furniture-types"),
@@ -188,6 +224,7 @@ export const api = {
       request<BackendDevice[]>("GET", "/devices"),
     ]);
     const furnitureByRoom = new Map<number, BackendFurniture[]>();
+    if (!details) return { types: toFurnitureTypes(ftypes, dtypes), layout: toLayout(rooms, furnitureByRoom), devices: devices.map(toDevice) };
     await Promise.all(
       rooms.map(async (r) => {
         furnitureByRoom.set(r.id, await request<BackendFurniture[]>("GET", `/rooms/${r.id}/furniture`));
@@ -205,6 +242,23 @@ export const api = {
    * 后端没有跨接口事务，中途失败时前面成功的房间已经写入；页面会提示并重新加载。
    */
   async saveHouse(layout: Layout, onProgress?: (text: string) => void): Promise<void> {
+    if (!USE_MOCK) {
+      const rooms=layout.rooms.map(r=>{
+        const id=isServerId(r.id)?Number(r.id):null;
+        const items=layout.furniture.filter(f=>f.roomId===r.id).map(f=>({
+          ...toBackendFurniture(f,r,id??0),id:isServerId(f.id)?Number(f.id):null
+        }));
+        return {id,name:r.name,width:Math.round(r.w),height:Math.round(r.h),items,
+          layout:toRoomLayoutJson(layout,r,(layout.roomVersions[r.id]??0)+1,id??0)};
+      });
+      try { await request("PUT","/house-layout",{revision,rooms}); }
+      catch(e) {
+        if(e instanceof ApiError && e.status===409) throw new ConflictError(e.message);
+        throw e;
+      }
+      return;
+    }
+    // 仅本地 mock 使用逐条保存。
     // 1) 版本检查（全部房间先查完再写，尽量做到要么都写、要么都不写）
     const existing = layout.rooms.filter((r) => isServerId(r.id));
     const remote = await Promise.all(existing.map((r) => request<RoomLayoutJson>("GET", `/rooms/${r.id}/layout`)));
@@ -280,6 +334,12 @@ export const api = {
     }
   },
 
+  async updateDevice(id: string, name: string, roomId: number) {
+    await request("PUT", `/devices/${enc(id)}`, {name, roomId});
+  },
+  async deleteDevice(id: string) {
+    await request("DELETE", `/devices/${enc(id)}`);
+  },
   async createDevice(roomId: number, type: string, name: string) {
     const defaults: Record<string, object> = { AC: {power:false, mode:"AUTO", targetTemperature:26}, LIGHT:{power:false, brightness:50}, CURTAIN:{position:0} };
     return request("POST", "/devices", { roomId, type, name, state: defaults[type] ?? {} });
@@ -299,7 +359,7 @@ export const api = {
 
   async deviceHistory(deviceId: string, roomId: string, sensor: boolean) {
     if (sensor) {
-      const rows = await request<Array<{sensorId: number; sampledAt: string; temperature: number; humidity: number}>>("GET", `/rooms/${enc(roomId)}/samples`);
+      const rows = await request<Array<{sensorId: number; sampledAt: string; temperature: number; humidity: number}>>("GET", `/rooms/${enc(roomId)}/samples`+(USE_MOCK?"":"?sensorId="+enc(deviceId)));
       return rows.filter(row => String(row.sensorId) === deviceId).reverse().map(row => ({
         time: Date.parse(toIso(row.sampledAt)),
         state: {temperature: row.temperature, humidity: row.humidity} as Record<string, unknown>,
@@ -378,6 +438,12 @@ export const api = {
   // ======================= 第 14 周 =======================
   // 字段约定见 任务与文档/06-第14周接口约定.md；后端没合并前真实模式下这些接口返回 404，页面会提示“后端尚未提供”。
 
+  recommendScenes:()=>request<{added:string[]}>("POST","/scenes/recommend",{}),
+  habits:()=>request<Habit[]>("GET","/habits"),
+  decideHabit:(item:Habit,action:string)=>request<Habit[]>("POST","/habits/"+item.id,{action,demo:item.demo,value:item.value}),
+  lightRoles:()=>request<Record<string,string>>("GET","/lighting-roles"),
+  saveLights:(roles:Record<string,string>)=>request<Record<string,string>>("PUT","/lighting-roles",roles),
+  primary:(id:string,key:string,value:string)=>request("PUT","/rooms/"+enc(id)+"/comfort",{[key]:Number(value)}),
   async listScenes(): Promise<Scene[]> {
     return (await request<any[]>("GET", "/scenes")).map(toScene);
   },
@@ -396,6 +462,10 @@ export const api = {
    * 一键执行：POST 返回执行记录（RUNNING），之后每 0.5 s 读取一次直到结束，逐条回调进度。
    * 最长等 60 s（含动作延时）；超过后返回当前进度，后端仍会继续执行。
    */
+  async sceneWarning(id: string) {
+    if (USE_MOCK) return "";
+    return (await request<{warning:string}>("GET", "/scenes/"+enc(id)+"/check")).warning;
+  },
   async executeScene(id: string, onProgress?: (e: SceneExecution) => void): Promise<SceneExecution> {
     let exe = toSceneExecution(await request<any>("POST", `/scenes/${enc(id)}/execute`, {}));
     onProgress?.(exe);
@@ -421,8 +491,8 @@ export const api = {
   async setManualOverride(roomId: string, manualOverride: boolean, minutes?: number) {
     return request<any>("PUT", `/rooms/${enc(roomId)}/manual-override`, minutes == null ? { manualOverride } : { manualOverride, minutes });
   },
-  async setComfort(roomId: string, minTemperature: number, maxTemperature: number) {
-    return request<any>("PUT", `/rooms/${enc(roomId)}/comfort`, { minTemperature, maxTemperature });
+  async setComfort(roomId: string, minTemperature: number, maxTemperature: number, season?:string) {
+    return request<any>("PUT", `/rooms/${enc(roomId)}/comfort`, { minTemperature, maxTemperature, season });
   },
   async environment(): Promise<EnvironmentInfo> {
     return toEnvironment(await request<any>("GET", "/environment"));
@@ -436,6 +506,28 @@ export const api = {
   async alerts(status: "open" | "all" = "all"): Promise<CareAlert[]> {
     return (await request<any[]>("GET", `/alerts?status=${status}`)).map(toAlert);
   },
+  async notifications() {
+    return request<{muted:boolean}>("GET","/notifications");
+  },
+  async mute(muted:boolean) {
+    await request("PUT","/notifications",{muted});
+  },
+  async privacy():Promise<{granted:boolean;preparing?:boolean}> {
+    if (USE_MOCK) return {granted:true};
+    return request<{granted:boolean}>("GET","/privacy");
+  },
+  members:()=>request<{name:string;username:string;granted:boolean}[]>("GET","/family/members"),
+  invite:()=>request<{code:string}>("POST","/family/invite",{}),
+  inviteElder:()=>request<{code:string}>("POST","/family/invite-elder",{}),
+  join:(username:string,password:string,code:string,role:string)=>request<void>("POST","/family/join",{username,password,code,role}),
+  removeMember:(name:string)=>request<void>("DELETE","/family/members/"+enc(name)),
+  undoFalse:(id:string)=>request<void>("DELETE","/alerts/"+enc(id)+"/false-positive"),
+  async share(granted:boolean,username:string) {
+    return request<{granted:boolean}>("PUT","/privacy",{granted,username});
+  },
+  async falsePositive(id:string) {
+    await request("PUT",`/alerts/${enc(id)}/false-positive`,{});
+  },
   async readAlert(id: string) {
     await request("PUT", `/alerts/${enc(id)}/read`, {});
   },
@@ -448,3 +540,5 @@ export const api = {
       .sort((a, b) => a.time - b.time);
   },
 };
+
+export type Habit={id:number;name:string;temperature:boolean;demo:boolean;value:number;accepted:boolean;evidence:{time:string;value:number}[]};

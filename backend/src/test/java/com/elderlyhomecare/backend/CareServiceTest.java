@@ -9,7 +9,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.jdbc.core.JdbcTemplate;
 
-@SpringBootTest(properties="spring.datasource.url=jdbc:h2:mem:care_tests;DB_CLOSE_DELAY=-1;MODE=MySQL")
+@SpringBootTest(properties={"app.compact-fixture=true","spring.datasource.url=jdbc:h2:mem:care_tests;DB_CLOSE_DELAY=-1;MODE=MySQL"})
 @Transactional
 class CareServiceTest {
     @Autowired Store db;

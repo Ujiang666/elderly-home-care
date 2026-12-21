@@ -48,6 +48,7 @@ export function deviceVisual(deviceType: string | undefined, device: Device | un
       return { ...base, on: p > 0, level: p / 100, color: "#7DD3FC", label: `开合 ${Math.round(p)}%`, tone: p > 0 ? "on" : "off" };
     }
     case "SENSOR": {
+      if (sample?.sensorId && sample.sensorId !== device?.deviceId) sample = undefined;
       const t = sample?.temperature ?? numOr(s.temperature, NaN);
       const h = sample?.humidity ?? numOr(s.humidity, NaN);
       const label = Number.isFinite(t) ? `${Number(t).toFixed(1)}℃${Number.isFinite(h) ? ` · ${Math.round(Number(h))}%` : ""}` : "暂无读数";

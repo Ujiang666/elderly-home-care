@@ -25,6 +25,7 @@ export interface CapabilitySpec {
 }
 
 export interface FurnitureType {
+  sketch?: string;
   modelHeight?: number;
   elevation?: number;
   /** 类型代码，与后端 furniture_types.code 一致：BED / AC / LIGHT … */
@@ -41,6 +42,7 @@ export interface FurnitureType {
 }
 
 export interface Room {
+  polygon?: [number,number][];
   id: string;
   name: string;
   /** 房间左上角在整屋画布中的位置（cm） */
@@ -189,6 +191,7 @@ export interface SceneAction {
 }
 
 export interface Scene {
+  quick?: boolean;
   id: string;
   /** HOME / AWAY / SLEEP 为预置场景；自建场景为 CUSTOM-xxx */
   code: string;
@@ -268,6 +271,7 @@ export interface ClimateStatus {
   stale: boolean;
   outdoorTemperature?: number;
   season?: string;
+  lightLevel?: number;
   comfortMin?: number;
   comfortMax?: number;
   /** 策略计算的目标温度（不是空调回报值） */
@@ -278,6 +282,8 @@ export interface ClimateStatus {
   explanation: string;
   manualOverride: boolean;
   manualOverrideUntil: string | null;
+  sensorId?: string;
+  ranges?: Record<string,[number,number]>;
   acDeviceId?: string;
   lastCommand: ClimateCommandInfo | null;
   /** 后端判断时刻（与 manualOverrideUntil 同一时钟，可能是模拟时间） */
@@ -300,6 +306,8 @@ export interface CareSettings {
   vacancyOffMinutes: number;
   /** 白天连续无活动多少小时生成关怀提醒 */
   inactivityHours: number;
+  extremeLow: number; extremeHigh: number; extremeMinutes: number; failureLimit: number;
+  tempLow: number; tempHigh: number; humidityAlert: number; lowMinutes: number; highMinutes: number; humidMinutes: number; ineffectiveMinutes: number; minChange: number; pauseMinutes: number;
   /** 湿度高于该值（%）触发除湿 */
   humidityHigh: number;
   /** 手动接管默认时长（分钟） */
@@ -314,14 +322,18 @@ export const DEFAULT_CARE_SETTINGS: CareSettings = {
   nightLightOffMinutes: 2,
   vacancyOffMinutes: 15,
   inactivityHours: 3,
+  extremeLow: 8, extremeHigh: 36, extremeMinutes: 5, failureLimit: 3,
+  tempLow: 16, tempHigh: 30, humidityAlert: 80, lowMinutes: 10, highMinutes: 10, humidMinutes: 10, ineffectiveMinutes: 30, minChange: 0.5, pauseMinutes: 5,
   humidityHigh: 70,
   takeoverMinutes: 60,
 };
 
-export type AlertType = "GAS" | "INACTIVITY" | "DEVICE_OFFLINE" | "NIGHT_LIGHT";
+export type AlertType = "AC_FAILED" | "TEMP_EXTREME" | "TEMP_LOW" | "TEMP_HIGH" | "HUMID_HIGH" | "AC_WEAK" | "CLIMATE_PAUSED" | "GAS" | "INACTIVITY" | "DEVICE_OFFLINE" | "NIGHT_LIGHT";
 export type AlertLevel = "URGENT" | "WARN" | "INFO";
 
 export interface CareAlert {
+  silent?: boolean;
+  falsePositiveBy?: string;
   id: string;
   type: AlertType;
   level: AlertLevel;

@@ -30,6 +30,8 @@ export function startControlServer(sim, port, logBuffer) {
       if (req.method !== "POST") return send(404, { error: "not found" });
       const body = await readJson(req);
       switch (url.pathname) {
+        case "/habits":
+          return send(200, await sim.api.post("/simulator/habits",{mode:body.mode}));
         case "/fault":
           await sim.setFault(String(body.deviceId), String(body.mode), body.count ?? null);
           return send(200, { ok: true });
@@ -42,7 +44,12 @@ export function startControlServer(sim, port, logBuffer) {
           if ("lightLevel" in body) {
             const v = body.lightLevel == null || body.lightLevel === "" ? null : Number(body.lightLevel);
             if (v != null && (!Number.isFinite(v) || v < 0 || v > 100)) throw new Error("光照须在 0～100 之间");
-            sim.env.manualLight = v == null ? null : Math.round(v);
+            if (body.roomId != null) {
+              const id = String(body.roomId);
+              if (!sim.roomNames.has(id)) throw new Error("房间不存在");
+              if (v == null) sim.lightOverrides.delete(id);
+              else sim.lightOverrides.set(id, Math.round(v));
+            } else sim.env.manualLight = v == null ? null : Math.round(v);
           }
           await sim.pushEnvironment();
           return send(200, sim.env.snapshot());
@@ -126,13 +133,19 @@ pre{background:#0f172a;color:#cbd5e1;border-radius:8px;padding:8px;height:520px;
 <button class="primary" onclick="post('/reset',{restoreStates:true})">重置并恢复设备初始状态</button></header>
 <div id="notices"></div>
 <main><div>
-<section><h2>演示预设（可重复点击；“恢复正常”清除全部）</h2><div class="presets" id="presets"></div><div id="last" class="muted" style="margin-top:6px"></div></section>
+<section><h2>睡眠习惯演示</h2>
+<p class="muted">模拟过去三晚的手动调节，空调 22℃、灯光 15%。仅用于已启用的睡眠场景。清除后恢复原偏好。</p>
+<button class="primary" onclick="demoHabits('generate')">生成三晚记录</button>
+<button onclick="demoHabits('clear')">清除习惯演示</button>
+<span id="habitResult" role="status"></span></section>
+<section><h2>演示预设</h2><div class="presets" id="presets"></div><div id="last" class="muted" style="margin-top:6px"></div></section>
 <section><h2>模拟时间</h2>
 <div class="row">推进 <button onclick="adv(2)">+2 分钟</button><button onclick="adv(10)">+10 分钟</button><button onclick="adv(60)">+1 小时</button><button onclick="adv(180)">+3 小时</button>
 <input id="advm" size="4" placeholder="分钟"><button onclick="adv(Number(v('advm')))">推进</button>
 <span style="width:16px"></span>跳到 <input id="hhmm" size="5" placeholder="02:00"><button onclick="post('/clock',{time:v('hhmm')})">跳转</button></div>
 <div class="muted">推进时各房间温湿度按空调当前实际状态同步演算，随后立即上报环境、采样、人体存在和燃气；所有上报带 simTime，后端按模拟时间计时。</div>
 <h3>环境</h3>
+<div id="roomLights"></div>
 <div class="row">光照 <input id="light" size="4" placeholder="自动"><button onclick="post('/environment',{lightLevel:v('light')})">设定</button><button onclick="post('/environment',{lightLevel:null})">自动</button>
 <span style="width:16px"></span>室外温度 <input id="outdoor" size="4" placeholder="自动"><button onclick="post('/environment',{outdoorTemperature:v('outdoor')})">设定</button><button onclick="post('/environment',{outdoorTemperature:null})">自动</button></div>
 </section>
@@ -145,15 +158,24 @@ pre{background:#0f172a;color:#cbd5e1;border-radius:8px;padding:8px;height:520px;
 <script>
 const MODES=${JSON.stringify(FAULT_MODES)};
 const LABEL={none:"正常",fail:"失败",timeout:"超时",slow:"慢响应",offline:"离线"};
-const MODE={COOL:"制冷",HEAT:"制热",AUTO:"自动",DRY:"除湿"};
+const MODE={COOL:"制冷",HEAT:"制热",AUTO:"自动",DRY:"除湿",FAN:"送风"};
 const LV=["静止","轻微","走动","剧烈"];
 const v=id=>document.getElementById(id).value.trim();
+async function demoHabits(mode){
+ const tip=document.getElementById("habitResult");
+ tip.textContent="处理中…";
+ try{
+   const r=await post("/habits",{mode});
+   tip.textContent=r.error?"操作失败":mode==="clear"?"演示记录和演示偏好已清除":r.count?"已生成 "+r.count+" 条记录、"+r.suggestions+" 条建议，请用老人账号查看提醒":"请先启用睡眠场景，配置动态温度或灯光亮度";
+ }catch{tip.textContent="请检查模拟器与系统的连接";}
+}
 async function post(p,b){const r=await fetch(p,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)});const j=await r.json();if(!r.ok)alert(j.error);refresh();return j;}
 function adv(m){if(!m)return alert("请输入分钟数");post("/advance",{minutes:m});}
 document.getElementById("season").onchange=e=>post("/environment",{season:e.target.value});
 document.getElementById("speed").onchange=e=>post("/speed",{timeScale:Number(e.target.value)});
 function setFault(id){const m=document.getElementById("m"+id).value;const c=document.getElementById("c"+id).value;post("/fault",{deviceId:id,mode:m,count:c?Number(c):null});}
 function setRoom(id){post("/room",{roomId:id,temperature:v("t"+id)||null,humidity:v("h"+id)||null});}
+function roomLight(id,auto){post("/environment",{roomId:id,lightLevel:auto?null:v("lux"+id)});}
 function act(id,presence,level,minutes){post("/activity",{roomId:id,presence,activityLevel:level,minutes});}
 const esc=s=>String(s).replace(/[&<>'"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;","'":"&#39;",'"':"&quot;"}[c]));
 const busy=sel=>{const a=document.activeElement;return a&&a.closest&&a.closest(sel)&&(a.tagName==="INPUT"||a.tagName==="SELECT");};
@@ -169,6 +191,8 @@ async function refresh(){
  document.getElementById("notices").innerHTML=(s.notices||[]).map(n=>"<div class='notice'>"+esc(n)+"</div>").join("");
  if(!presetsDrawn){presetsDrawn=true;document.getElementById("presets").innerHTML=s.presets.map(p=>"<div class='preset'><b>"+esc(p.label)+"</b><p>"+esc(p.description)+"</p><button class='"+(p.id==="normal"?"":"warn")+"' onclick='post(\\"/preset\\",{id:\\""+p.id+"\\"})'>触发</button></div>").join("");}
  document.getElementById("last").textContent=s.lastPreset?"最近预设：「"+s.lastPreset.label+"」"+s.lastPreset.detail:"";
+ if(!busy("#roomLights"))document.getElementById("roomLights").innerHTML=Object.entries(s.lightRooms).map(([id,name])=>
+   "<div class='row'>"+esc(name)+" 光照 "+s.environment.roomLightLevels[id]+" <input size='4' placeholder='0～100' id='lux"+id+"'><button onclick='roomLight("+id+",false)'>设定</button><button onclick='roomLight("+id+",true)'>恢复自动</button></div>").join("");
  if(!busy("#rooms"))document.getElementById("rooms").innerHTML=s.rooms.map(r=>{
    const a=s.activity.find(x=>x.roomId===r.roomId);
    const ac=r.ac?((r.ac.power?"开":"关")+" · "+(MODE[r.ac.mode]||r.ac.mode||"—")+" · "+(r.ac.targetTemperature??"—")+"℃"):"无 / 离线";

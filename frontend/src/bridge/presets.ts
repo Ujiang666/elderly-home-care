@@ -19,6 +19,7 @@ const BY_TYPE: Record<string, ModelPreset> = {
   BED: { subType: "bed", depth: 50, color: "#8B5CF6", elevation: 0 },
   SOFA: { subType: "sofa", depth: 85, color: "#6366F1", elevation: 0 },
   TABLE: { subType: "table", depth: 75, color: "#A16207", elevation: 0 },
+  TOILET: { subType: "toilet", depth: 75, color: "#38BDF8", elevation: 0 },
   WARDROBE: { subType: "wardrobe", depth: 200, color: "#7C3AED", elevation: 0 },
 };
 

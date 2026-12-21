@@ -24,6 +24,7 @@ const r1 = (v: number) => Math.round(v * 2) / 2; // 0.5 ℃ 步进，与模拟�
 export interface TargetInput {
   season: string;
   outdoorTemperature?: number;
+  temperature?: number;
   comfortMin: number;
   comfortMax: number;
   /** HOME / AWAY / SLEEP / null */
@@ -32,7 +33,7 @@ export interface TargetInput {
 
 /**
  * 目标温度：
- *   1. 季节区间 ∩ 舒适区间（无交集时以舒适区间为准，因为舒适区间是家人按老人情况配置的）；
+ *   1. 季节区间与舒适区间无交集时采用最近季节边界。
  *   2. 冬季取区间下限 +1（室外 ≤ 0 ℃ 再 +0.5），夏季取上限 −1（室外 ≥ 35 ℃ 再 −0.5），春秋取中点；
  *   3. 睡眠场景：冬季 −1、夏季 +1（仍不超出区间）；
  *   4. 最后限制在空调允许范围 16～30 ℃。
@@ -44,9 +45,8 @@ export function computeTarget(p: TargetInput): { target: number; band: [number, 
   let lo = Math.max(sLo, p.comfortMin);
   let hi = Math.min(sHi, p.comfortMax);
   if (lo > hi) {
-    lo = p.comfortMin;
-    hi = p.comfortMax;
-    reasons.push(`${SEASON_LABEL[season]}建议区间 ${sLo}～${sHi}℃ 与舒适区间 ${p.comfortMin}～${p.comfortMax}℃ 不重叠，以舒适区间为准`);
+    lo = hi = clamp(p.comfortMin, sLo, sHi);
+    reasons.push(`舒适区间与季节范围无交集，采用季节边界 ${lo}℃`);
   } else {
     reasons.push(`${SEASON_LABEL[season]}建议 ${sLo}～${sHi}℃ ∩ 舒适区间 ${p.comfortMin}～${p.comfortMax}℃ → ${lo}～${hi}℃`);
   }
@@ -67,12 +67,18 @@ export function computeTarget(p: TargetInput): { target: number; band: [number, 
   } else {
     target = (lo + hi) / 2;
   }
+  if (p.temperature != null) {
+    const delta = p.temperature - clamp(target, lo, hi);
+    const adjust = delta <= -2 ? 0.5 : delta >= 2 ? -0.5 : 0;
+    target += adjust;
+    reasons.push(`室温 ${p.temperature}℃，目标修正 ${adjust}℃`);
+  }
   if (p.scene === "SLEEP") {
     if (season === "WINTER") target -= 1;
     if (season === "SUMMER") target += 1;
     reasons.push("睡眠场景：夜间目标放宽 1℃");
   }
-  target = clamp(r1(clamp(target, lo, hi)), AC_MIN, AC_MAX);
+  target = clamp(r1(target), lo, hi);
   return { target, band: [lo, hi], reasons };
 }
 

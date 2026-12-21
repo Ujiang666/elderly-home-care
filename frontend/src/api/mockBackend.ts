@@ -53,7 +53,7 @@ const DEVICE_TYPES: Record<string, Row> = {
     fanSpeed: { type: "enum", values: ["AUTO","LOW","MEDIUM","HIGH"], writable: true },
     targetTemperature: { type: "number", min: 16, max: 30, unit: "℃", writable: true },
     // 第 14 周提议：增加 DRY（除湿），见 06 接口约定
-    mode: { type: "enum", values: ["COOL", "HEAT", "AUTO", "DRY"], writable: true },
+    mode: { type: "enum", values: ["COOL", "HEAT", "AUTO", "DRY", "FAN"], writable: true },
   },
   LIGHT: { colorTemperature: {type:"number", min:2700, max:6500, unit:"K", writable:true}, power: { type: "boolean", writable: true }, brightness: { type: "number", min: 0, max: 100, unit: "%", writable: true } },
   CURTAIN: { position: { type: "number", min: 0, max: 100, unit: "%", writable: true } },

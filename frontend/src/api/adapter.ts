@@ -16,6 +16,7 @@ export interface BackendRoom {
   layoutJson?: string | null;
 }
 export interface BackendFurnitureType {
+  sketch?: string;
   code: string;
   name: string;
   category: string;
@@ -60,6 +61,7 @@ export interface RoomLayoutJson {
   canvas?: { width: number; height: number };
   /** 房间左上角在整屋画布中的位置（cm）；后端只原样保存 */
   origin?: { x: number; y: number };
+  polygon?: [number,number][];
   /** 布局版本号，每次保存 +1，用于并发修改检测 */
   layoutVersion?: number;
   savedAt?: string;
@@ -136,6 +138,7 @@ export function toFurnitureTypes(types: BackendFurnitureType[], deviceTypes: Bac
   const caps = new Map(deviceTypes.map((d) => [d.code, toCapabilities(d.capabilitiesJson)]));
   return types.map((t) => ({
     typeId: t.code,
+    sketch: t.sketch,
     name: t.name,
     category: categoryOf(t.deviceType, t.category),
     backendCategory: t.category,
@@ -193,6 +196,7 @@ export function toLayout(rooms: BackendRoom[], furnitureByRoom: Map<number, Back
     const lj = parseJson<RoomLayoutJson>(br.layoutJson, {});
     const origin = lj.origin && Number.isFinite(lj.origin.x) && Number.isFinite(lj.origin.y) ? lj.origin : { x: autoX, y: 0 };
     const room: Room = { id: String(br.id), name: br.name, x: origin.x, y: origin.y, w: br.width, h: br.height };
+    if (lj.polygon) room.polygon=lj.polygon;
     autoX = Math.max(autoX, room.x + room.w);
     result.rooms.push(room);
     result.roomVersions[room.id] = lj.layoutVersion ?? 0;
@@ -288,8 +292,9 @@ export function fitCanvas(rooms: Room[]): { width: number; height: number } {
 const inside = (r: Room, x: number, y: number) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
 
 /** 一段墙归属的房间：两端点都在该房间内（含边界）。共用边界的墙归到所有相邻房间。 */
+import {fits,itemFits,overlaps} from "../bridge/polygon";
 export function roomsOfWall(rooms: Room[], w: Wall): Room[] {
-  return rooms.filter((r) => inside(r, w.x1, w.y1) && inside(r, w.x2, w.y2));
+  return rooms.filter((r) => fits(r,[w.x1,w.y1],[w.x2,w.y2]));
 }
 
 /** 旋转后的外接矩形 */
@@ -318,7 +323,7 @@ export function validateLayout(layout: Layout, devices: Device[], types: Furnitu
     const a = layout.rooms[i];
     for (let j = i + 1; j < layout.rooms.length; j++) {
       const b = layout.rooms[j];
-      if (a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h)
+      if (overlaps(a,b))
         problems.push({ target: `${a.name} / ${b.name}`, message: "两个房间重叠" });
     }
   }
@@ -339,7 +344,7 @@ export function validateLayout(layout: Layout, devices: Device[], types: Furnitu
       continue;
     }
     const eps = 0.5;
-    if (b.left < room.x - eps || b.top < room.y - eps || b.right > room.x + room.w + eps || b.bottom > room.y + room.h + eps) {
+    if ((room.polygon && !itemFits(room,f)) || b.left < room.x - eps || b.top < room.y - eps || b.right > room.x + room.w + eps || b.bottom > room.y + room.h + eps) {
       problems.push({ target: label, message: `超出「${room.name}」的房间轮廓，请移动或旋转后再保存` });
       continue;
     }
@@ -388,6 +393,7 @@ export function toRoomLayoutJson(layout: Layout, room: Room, version: number, ba
     unit: "cm",
     canvas: { width: room.w, height: room.h },
     origin: { x: Math.round(room.x), y: Math.round(room.y) },
+    polygon: room.polygon,
     layoutVersion: version,
     savedAt: new Date().toISOString(),
     walls,
@@ -478,6 +484,7 @@ export function toScene(row: any): Scene {
     id: String(field(row, "id")),
     code: String(field(row, "code") ?? ""),
     name: String(field(row, "name") ?? ""),
+    quick: field(row,"quick") ?? (field(row,"builtin") === true),
     enabled: field(row, "enabled") !== false,
     builtin: field(row, "builtin") === true || ["HOME", "AWAY", "SLEEP"].includes(String(field(row, "code"))),
     trigger: {
@@ -504,6 +511,7 @@ export function fromScene(s: Omit<Scene, "id" | "code" | "builtin">) {
   return {
     name: s.name.trim(),
     enabled: s.enabled,
+    quick: s.quick,
     trigger:
       t.type === "SCHEDULE"
         ? { type: t.type, time: t.time }
@@ -576,6 +584,7 @@ export function toClimate(roomId: string, row: any): ClimateStatus {
     stale: pick("stale") === true,
     outdoorTemperature: numOrUndef(pick("outdoorTemperature")),
     season: strOrUndef(pick("season")),
+    lightLevel: numOrUndef(pick("lightLevel")),
     comfortMin: numOrUndef(pick("comfortMin")),
     comfortMax: numOrUndef(pick("comfortMax")),
     targetTemperature: target ?? null,
@@ -585,6 +594,8 @@ export function toClimate(roomId: string, row: any): ClimateStatus {
     explanation,
     manualOverride: manual,
     manualOverrideUntil: until ? toIso(until) : null,
+    ranges: field(row,"ranges") as Record<string,[number,number]>,
+    sensorId: strOrUndef(field(row,"sensorId")),
     acDeviceId: strOrUndef(field(row, "acDeviceId")),
     lastCommand: last && typeof last === "object"
       ? { requestId: strOrUndef(field(last, "requestId")), capability: String(field(last, "capability") ?? ""), value: field(last, "value") ?? field(last, "requestedValue") ?? null, status: String(field(last, "status") ?? ""), at: strOrUndef(field(last, "at") ?? field(last, "createdAt")), message: strOrUndef(field(last, "message")) }
@@ -600,6 +611,8 @@ export function toAlert(row: any): CareAlert {
     id: String(field(row, "id")),
     type: String(field(row, "type")).toUpperCase() as CareAlert["type"],
     level: (["URGENT", "WARN", "INFO"].includes(level) ? level : "WARN") as CareAlert["level"],
+    silent: field(row,"silent") === true,
+    falsePositiveBy: strOrUndef(field(row,"falsePositiveBy")),
     roomId: strOrUndef(field(row, "roomId")),
     roomName: strOrUndef(field(row, "roomName")),
     deviceId: strOrUndef(field(row, "deviceId")),

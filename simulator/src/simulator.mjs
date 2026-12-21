@@ -18,11 +18,15 @@ export class Simulator {
   constructor(config, log) {
     this.config = config;
     this.log = log;
-    this.api = createClient(config.backend, config.user, config.password);
-    this.viewer = config.viewerUser ? createClient(config.backend, config.viewerUser, config.viewerPassword) : null;
+    this.api = createClient(config.backend, config.user, config.password, "/simulator-session");
+    this.restoreClient = config.restoreUser && config.restoreUser !== config.user
+      ? createClient(config.backend, config.restoreUser, config.restorePassword, "/session") : null;
+    this.viewer = config.viewerUser ? createClient(config.backend, config.viewerUser, config.viewerPassword, config.viewerUser === config.user ? "/simulator-session" : "/session") : null;
     this.env = new Environment(config);
     /** deviceId → { id, name, type, roomId, online, state, fault:{mode, remaining} } */
     this.devices = new Map();
+    this.lightOverrides = new Map();
+    this.roomNames = new Map();
     /** roomId → RoomClimate */
     this.rooms = new Map();
     this.capabilities = new Map(); // 设备类型 → 能力定义
@@ -39,30 +43,52 @@ export class Simulator {
   }
 
   // ---------- 启动与发现 ----------
-  async discover() {
+  async discover(refresh = false) {
+    let found = false;
     if (this.viewer) {
       try {
         const [devices, types, rooms] = await Promise.all([this.viewer.get("/devices"), this.viewer.get("/device-types"), this.viewer.get("/rooms")]);
         for (const t of types) this.capabilities.set(t.code, JSON.parse(t.capabilitiesJson));
         const roomNames = new Map(rooms.map((r) => [String(r.id), r.name]));
+        found = true;
+        this.roomNames = roomNames;
+        const live = new Set(devices.map(d => String(d.id)));
+        for (const [id, d] of this.devices) if (!d.virtual && !live.has(id)) this.devices.delete(id);
+        for (const id of this.rooms.keys()) if (!roomNames.has(id)) this.rooms.delete(id);
+        for (const id of this.lightOverrides.keys()) if (!roomNames.has(id)) this.lightOverrides.delete(id);
         for (const d of devices) {
+          const known = this.devices.get(String(d.id));
+          if (refresh && known && known.roomId === String(d.roomId) && known.type === d.type) {
+            known.primaryAc = d.primaryAc;
+            known.name = d.name;
+            known.roomName = roomNames.get(known.roomId) ?? known.roomId;
+            continue;
+          }
           const prev = this.devices.get(String(d.id));
           this.devices.set(String(d.id), {
             id: String(d.id),
             name: d.name,
+            primaryAc: d.primaryAc,
             type: d.type,
             roomId: String(d.roomId),
             roomName: roomNames.get(String(d.roomId)) ?? String(d.roomId),
-            online: d.online === true,
+            online: prev?.online ?? true,
             state: JSON.parse(d.stateJson || "{}"),
             fault: prev?.fault ?? { mode: "none", remaining: null },
           });
         }
-        this.log(`发现 ${devices.length} 台设备、${rooms.length} 个房间（查询账号 ${this.viewer.username}）`);
+        if (!refresh) this.log(`发现 ${devices.length} 台设备、${rooms.length} 个房间（查询账号 ${this.viewer.username}）`);
       } catch (e) {
         this.log(`自动发现失败（${e.message}），改用静态映射 SIM_SENSORS / SIM_ACS`, "warn");
       }
     }
+    if (refresh && !found) return;
+    if (!found) this.loadFallback();
+    this.setupRooms();
+    if (!refresh) for (const [id, mode] of this.config.faults) await this.setFault(id, mode, null);
+  }
+
+  loadFallback() {
     // 静态映射兜底：只知道传感器和空调
     for (const [id, roomId] of this.config.sensors) {
       if (!this.devices.has(id)) this.devices.set(id, { id, name: `传感器${id}`, type: "SENSOR", roomId, roomName: roomId, online: true, state: {}, fault: { mode: "none", remaining: null } });
@@ -76,6 +102,9 @@ export class Simulator {
     for (const [id, roomId] of this.config.gas ?? []) {
       if (!this.devices.has(id)) this.devices.set(id, { id, name: `燃气报警器${id}`, type: "GAS_ALARM", roomId, roomName: roomId, online: true, state: {}, fault: { mode: "none", remaining: null } });
     }
+  }
+
+  setupRooms() {
     // 每个有传感器的房间一个独立气候模型；第二个房间初始偏暖 1.5℃，便于区分两处读数
     let i = 0;
     for (const d of this.devices.values()) {
@@ -85,7 +114,6 @@ export class Simulator {
       }
     }
     this.setupActivity();
-    for (const [id, mode] of this.config.faults) await this.setFault(id, mode, null);
   }
 
   /**
@@ -126,8 +154,18 @@ export class Simulator {
     this.log(text, level);
   }
 
+  async heartbeat() {
+    const ids = [...this.devices.values()]
+      .filter(d => !d.virtual && d.online && d.fault.mode !== "offline" && /^\d+$/.test(d.id))
+      .map(d => Number(d.id));
+    try { await this.api.post("/heartbeat", ids); }
+    catch (error) { this.log("设备心跳上报失败：" + error.message, "warn"); }
+  }
+
   async start() {
     await this.discover();
+    for (const d of this.devices.values()) if (d.fault.mode !== "offline") d.online = true;
+    await this.heartbeat();
     const loop = (fn, ms) => {
       let running = false;
       const t = setInterval(async () => {
@@ -135,6 +173,8 @@ export class Simulator {
         running = true;
         try {
           await fn();
+        } catch (error) {
+          this.log("模拟任务失败，下个周期重试：" + error.message, "warn");
         } finally {
           running = false;
         }
@@ -142,6 +182,8 @@ export class Simulator {
       this.timers.push(t);
     };
     loop(() => this.pollCommands(), this.config.pollMs);
+    loop(() => this.heartbeat(), 3000);
+    if (this.viewer) loop(() => this.discover(true), 5000);
     loop(() => this.sampleAll(), this.config.sampleMs);
     loop(() => this.pushEnvironment(), this.config.envMs);
     loop(() => this.reportActivity(), this.config.activityMs ?? 2000);
@@ -197,7 +239,7 @@ export class Simulator {
     }
     this.stats.claimed++;
     const attempt = claimed.attempt;
-    if (!this.devices.has(String(cmd.deviceId))) await this.discover();
+    if (!this.devices.has(String(cmd.deviceId))) await this.discover(true);
     const d = this.device(cmd.deviceId);
     const value = this.parseValue(d.type, cmd.capability, cmd.requestedValue);
     const tag = `[${rid}] ${d.name}(#${d.id}) ${cmd.capability}=${JSON.stringify(value)} 第${attempt}次`;
@@ -296,11 +338,13 @@ export class Simulator {
 
   // ---------- 采样 ----------
   async sampleAll() {
+    const readings = new Map();
     for (const d of this.devices.values()) {
       if (d.type !== "SENSOR") continue;
       const room = this.rooms.get(d.roomId);
       if (!room) continue;
-      const reading = room.step(this.roomAc(d.roomId));
+      if (!readings.has(d.roomId)) readings.set(d.roomId,room.step(this.roomAc(d.roomId)));
+      const reading = readings.get(d.roomId);
       if (!d.online || d.fault.mode === "offline") continue;
       const sampleId = `S-${d.id}-${String(++this.sampleSeq).padStart(6, "0")}`;
       try {
@@ -418,7 +462,7 @@ export class Simulator {
   }
 
   roomAc(roomId) {
-    const ac = [...this.devices.values()].find((x) => x.type === "AC" && x.roomId === roomId && x.online);
+    const ac = [...this.devices.values()].find((x) => x.type === "AC" && x.roomId === roomId && x.online && x.primaryAc !== false);
     return ac?.state ?? null;
   }
 
@@ -447,8 +491,18 @@ export class Simulator {
     await this.sampleAll();
   }
 
-  async pushEnvironment() {
+  environmentSnapshot() {
     const snap = this.env.snapshot();
+    const roomLightLevels = {};
+    for (const [id, name] of this.roomNames) {
+      const factor = name.includes("客厅") ? 1 : name.includes("走廊") ? 0.45 : 0.75;
+      roomLightLevels[id] = this.lightOverrides.get(id) ?? Math.round(snap.lightLevel * factor);
+    }
+    return { ...snap, roomLightLevels };
+  }
+
+  async pushEnvironment() {
+    const snap = this.environmentSnapshot();
     try {
       await this.api.put("/environment", snap);
       this.stats.envUpdates++;
@@ -466,6 +520,7 @@ export class Simulator {
   async reset(restoreStates) {
     this.log("—— 重置模拟器 ——", "warn");
     this.env.reset();
+    this.lightOverrides.clear();
     this.sampleSeq = 0;
     this.activity.reset();
     this.gas.set(false);
@@ -486,14 +541,14 @@ export class Simulator {
     await this.syncAll();
     let sent = 0;
     if (restoreStates) {
-      if (!this.viewer) throw new Error("没有配置查询账号 SIM_VIEWER_USER，无法恢复设备状态");
+      if (!this.restoreClient) throw new Error("恢复初始状态需要配置有控制权限的家庭账号");
       for (const d of this.devices.values()) {
         if (d.virtual) continue;
         const initial = { ...(INITIAL_STATES[d.type] ?? {}), ...(INITIAL_OVERRIDES[d.name] ?? {}) };
         for (const [key, value] of Object.entries(initial)) {
           if (d.state[key] === value) continue;
           try {
-            await this.viewer.post(`/devices/${encodeURIComponent(d.id)}/commands`, { capability: key, value });
+            await this.restoreClient.post(`/devices/${encodeURIComponent(d.id)}/commands`, { capability: key, value });
             sent++;
           } catch (e) {
             this.log(`恢复 ${d.name}.${key} 失败：${e.message}`, "error");
@@ -510,7 +565,8 @@ export class Simulator {
       backend: this.config.backend,
       connected: this.connected,
       simTime: this.env.now().toISOString(),
-      environment: this.env.snapshot(),
+      environment: this.environmentSnapshot(),
+      lightRooms: Object.fromEntries(this.roomNames),
       seasonSetting: this.env.fixedSeason ?? "AUTO",
       timeScale: this.env.timeScale,
       stats: this.stats,

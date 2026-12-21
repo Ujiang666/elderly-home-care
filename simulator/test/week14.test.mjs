@@ -25,6 +25,38 @@ const baseConfig = () => ({
   slowMs: 0,
 });
 
+test("分室光照独立覆盖，设备变更后同步房间且删除后不复活", async () => {
+  const sim = new Simulator(baseConfig(), () => {});
+  const rooms = [{id:1,name:"主卧"},{id:2,name:"客厅"}];
+  const devices = [{id:3,type:"SENSOR",name:"测试",roomId:1,online:true}];
+  sim.viewer = {get: async path => path === "/rooms" ? rooms : path === "/devices" ? devices : []};
+  await sim.discover();
+  sim.env.manualLight = 80;
+  assert.deepEqual(sim.environmentSnapshot().roomLightLevels, {"1":60,"2":80});
+  sim.lightOverrides.set("1", 9);
+  assert.deepEqual(sim.environmentSnapshot().roomLightLevels, {"1":9,"2":80});
+  devices[0].roomId = 2;
+  await sim.discover(true);
+  assert.equal(sim.devices.get("3").roomId, "2");
+  devices.pop();
+  await sim.discover(true);
+  assert.equal(sim.devices.has("3"), false);
+});
+
+test("心跳仅包含在线的真实设备，跳过故障、离线和本地虚拟设备", async () => {
+  const sim = new Simulator(baseConfig(), () => {});
+  sim.devices = new Map([
+    ["1",{id:"1",online:true,fault:{mode:"none"}}],
+    ["2",{id:"2",online:false,fault:{mode:"none"}}],
+    ["3",{id:"3",online:true,fault:{mode:"offline"}}],
+    ["4",{id:"4",online:true,virtual:true}],
+  ]);
+  let report;
+  sim.api = {post:async (path,ids) => { report={path,ids}; }};
+  await sim.heartbeat();
+  assert.deepEqual(report,{path:"/heartbeat",ids:[1]});
+});
+
 async function newSim() {
   const logs = [];
   const sim = new Simulator(baseConfig(), (text, level) => logs.push({ text, level }));
@@ -178,4 +210,33 @@ test("所有上报带 simTime；推进时间后模拟时钟单调递增", async 
   sim.setTimeScale(5);
   assert.equal(sim.env.timeScale, 5);
   assert.ok(Math.abs(sim.env.now().getTime() - t1) > 0);
+});
+
+test("迟到的设备发现可恢复心跳，主动离线后换房仍保持离线", async () => {
+  const sim = new Simulator(baseConfig(), () => {});
+  const lamp={id:9,type:"LIGHT",roomId:1,online:false,name:"测试灯"};
+  sim.viewer={get:async path=>path==="/devices"?[lamp]:path==="/rooms"?[{id:1,name:"一"},{id:2,name:"二"}]:[]};
+  const beats=[];
+  sim.api={post:async (_,ids)=>beats.push(ids),put:async()=>{}};
+  await sim.discover(true);
+  await sim.heartbeat();
+  assert.ok(beats[0].includes(9));
+  await sim.setOnline("9",false);
+  lamp.roomId=2;
+  await sim.discover(true);
+  await sim.heartbeat();
+  assert.ok(!beats[1].includes(9));
+});
+
+test("周期任务异常一次后下一次仍执行",async()=>{
+  const config={...baseConfig(),pollMs:10,sampleMs:60000,envMs:60000};
+  const sim=new Simulator(config,()=>{});
+  let calls=0;
+  sim.pollCommands=async()=>{if(++calls===1) throw new Error("test");};
+  for(const k of ["heartbeat","pushEnvironment","sampleAll","reportActivity"]) sim[k]=async()=>{};
+  try {
+    await sim.start();
+    for(let i=0;i<50 && calls<2;i++) await new Promise(resolve=>setTimeout(resolve,20));
+    assert.ok(calls>=2);
+  } finally {sim.stop();}
 });

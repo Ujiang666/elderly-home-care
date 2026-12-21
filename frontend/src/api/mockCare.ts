@@ -36,6 +36,8 @@ export const DEFAULT_SETTINGS = {
   nightLightOffMinutes: 2,
   vacancyOffMinutes: 15,
   inactivityHours: 3,
+  extremeLow: 8, extremeHigh: 36, extremeMinutes: 5, failureLimit: 3,
+  tempLow: 16, tempHigh: 30, humidityAlert: 80, lowMinutes: 10, highMinutes: 10, humidMinutes: 10, ineffectiveMinutes: 30, minChange: 0.5, pauseMinutes: 5,
   humidityHigh: 70,
   takeoverMinutes: 60,
 };
@@ -95,6 +97,7 @@ export function seedCare(): Row {
     clock: null as null | { simTime: string; at: number },
     activeScene: null as null | { code: string; at: string },
     lastActivity: {} as Record<string, string>,
+    vacant: {} as Record<string,number>,
     lastPresence: {} as Record<string, string>,
     lastAnyActivity: null as null | string,
     monitorStart: null as null | string,
@@ -113,6 +116,7 @@ const AUDIENCE: Record<string, string[]> = {
   INACTIVITY: ["ELDER", "CHILD"],
   DEVICE_OFFLINE: ["CHILD"],
   NIGHT_LIGHT: ["ELDER"],
+  AC_FAILED: ["ELDER","CHILD"], TEMP_EXTREME: ["ELDER","CHILD"], TEMP_LOW: ["ELDER", "CHILD"], TEMP_HIGH: ["ELDER", "CHILD"], HUMID_HIGH: ["ELDER", "CHILD"], AC_WEAK: ["ELDER", "CHILD"], CLIMATE_PAUSED: ["ELDER", "CHILD"],
 };
 const LEVEL_ORDER: Record<string, number> = { URGENT: 0, WARN: 1, INFO: 2 };
 const TERMINAL = ["SUCCESS", "FAILED", "TIMEOUT", "SKIPPED", "REJECTED"];
@@ -153,10 +157,14 @@ export class MockCare {
     this.updateClock(body.simTime);
     const t = this.simNow().toISOString();
     const state = { presence: body.presence, activityLevel: body.presence ? level : 0 };
+    this.care.vacant ??= {};
+    if(state.presence || level>0 || Date.now()-Date.parse(d.updatedAt)>=30000)delete this.care.vacant[d.id];
+    if(!state.presence && !level)this.care.vacant[d.id] ??= Date.parse(t);
     d.stateJson = JSON.stringify(state);
     d.updatedAt = nowIso();
     const room = String(d.roomId);
     this.care.monitorStart ??= t;
+    if ((state.presence || level>0) && this.care.activeScene?.code==="AWAY") this.care.activeScene=null;
     if (state.presence) this.care.lastPresence[room] = t;
     if (state.presence && state.activityLevel >= 1) {
       this.care.lastActivity[room] = t;
@@ -257,6 +265,9 @@ export class MockCare {
     if ("inactivityHours" in body) s.inactivityHours = num(body.inactivityHours, "久无活动阈值", 0.5, 24);
     if ("humidityHigh" in body) s.humidityHigh = num(body.humidityHigh, "高湿阈值", 40, 95);
     if ("takeoverMinutes" in body) s.takeoverMinutes = num(body.takeoverMinutes, "手动接管时长", 5, 720);
+    for (const key of ["extremeLow","extremeHigh","extremeMinutes","failureLimit","tempLow","tempHigh","humidityAlert","lowMinutes","highMinutes","humidMinutes","ineffectiveMinutes","minChange","pauseMinutes"] as const) {
+      if (key in body) s[key] = Number(body[key]);
+    }
     this.db.careSettings = s;
     this.care.lastEval = 0;
     return s;
@@ -292,7 +303,7 @@ export class MockCare {
     const until = new Date(this.simNow().getTime() + this.settings.takeoverMinutes * 60_000).toISOString();
     if (device.type === "AC") {
       const c = this.db.comfort.find((x: Row) => x.roomId === device.roomId);
-      if (c) Object.assign(c, { manualOverride: true, manualOverrideUntil: until });
+      if (c && !(c.manualOverride && Date.parse(c.manualOverrideUntil) > this.simNow().getTime())) Object.assign(c, { manualOverride: true, manualOverrideUntil: until });
     }
     if (device.type === "LIGHT") {
       this.care.manualLights[String(device.id)] = this.simNow().toISOString();
@@ -321,7 +332,7 @@ export class MockCare {
     const sensorOk = !!sensor && sensor.online === true && !!sample && !stale;
     const sensorProblem = !sensor ? "本房间没有温湿度传感器" : sensor.online !== true ? `${sensor.name}离线，暂停本房间自动调节` : !sample ? "暂无温湿度采样" : stale ? "温湿度读数超过 2 分钟未更新，暂停本房间自动调节" : undefined;
     const scene = this.care.activeScene?.code ?? null;
-    const { target, band, reasons: targetReasons } = computeTarget({ season: env.season, outdoorTemperature: env.outdoorTemperature, comfortMin: comfort.minTemperature, comfortMax: comfort.maxTemperature, scene });
+    const { target, band, reasons: targetReasons } = computeTarget({ temperature: sensorOk ? sample.temperature : undefined, season: env.season, outdoorTemperature: env.outdoorTemperature, comfortMin: comfort.minTemperature, comfortMax: comfort.maxTemperature, scene });
     const acState = ac ? JSON.parse(ac.stateJson || "{}") : null;
     const decision = decide({
       temperature: sample?.temperature,
@@ -506,7 +517,9 @@ export class MockCare {
     const name = String(body?.name ?? "").trim();
     if (!name || name.length > 30) throw bad("场景名称长度须为 1～30");
     if (db.scenes.some((s: Row) => s.name === name && s.id !== id)) throw new CareHttpError(409, "场景名称重复");
-    const trigger = this.checkTrigger(body.trigger ?? { type: "MANUAL" });
+    const trigger = old?.code==="AWAY" && body.trigger?.type==="SENSOR"
+      ? {...body.trigger,condition:"NO_PRESENCE",scope:"ALL"}
+      : this.checkTrigger(body.trigger ?? { type: "MANUAL" });
     if (!Array.isArray(body.actions) || body.actions.length === 0 || body.actions.length > 30) throw bad("动作须为 1～30 条");
     const actions = body.actions.map((a: any, i: number) => {
       const at = `第 ${i + 1} 条动作：`;
@@ -529,6 +542,7 @@ export class MockCare {
     });
     const row = old ?? { id: ++db.seq, code: `CUSTOM-${db.seq}`, builtin: false, enabled: true };
     Object.assign(row, { name, trigger, actions, updatedAt: nowIso() });
+    if (typeof body.quick === "boolean") row.quick = body.quick;
     if (typeof body.enabled === "boolean") row.enabled = body.enabled;
     if (!old) db.scenes.push(row);
     return row;
@@ -671,6 +685,15 @@ export class MockCare {
         if (occ.getTime() > prev && (!lastRun || Date.parse(lastRun) < occ.getTime())) this.safeRun(scene, "SCHEDULE");
       }
       if (t.type === "SENSOR") {
+        if(scene.code==="AWAY"){
+          const sensors=this.db.devices.filter((d:Row)=>d.type==="PRESENCE");
+          const ready=this.db.rooms.length>0 && this.db.rooms.every((r:Row)=>sensors.some((d:Row)=>d.roomId===r.id)) &&
+            sensors.every((d:Row)=>d.online && Date.now()-Date.parse(d.updatedAt)<30000 && this.care.vacant?.[d.id] &&
+              sim.getTime()-this.care.vacant[d.id]>=(t.minutes??60)*60000);
+          if(ready&&!this.care.sensorEpisode[scene.id])this.safeRun(scene,"SENSOR");
+          this.care.sensorEpisode[scene.id]=ready;
+          continue;
+        }
         const ps = this.db.devices.find((d: Row) => d.roomId === t.roomId && d.type === "PRESENCE");
         if (!ps) continue;
         const st = JSON.parse(ps.stateJson || "{}");

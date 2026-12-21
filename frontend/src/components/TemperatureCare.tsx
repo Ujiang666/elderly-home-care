@@ -1,10 +1,15 @@
 // F5 动态温控 + E1 环境自适应：主卧 / 客厅分开展示当前温湿度、舒适区间、动态目标、空调实际回报、
 // 系统为何启动 / 保持 / 暂停调节，以及手动接管与恢复。所有判断来自后端 GET /rooms/{id}/temperature-advice，
 // 页面只展示，不自己算；“目标值”（策略计算）与“实际值”（模拟器回报的空调状态）分开显示。
+import { Settings2, ChartLine, ChevronDown } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
 import { MOCK_PRESETS } from "../api/mockWorld";
-import { loadCareConfig, setTakeover } from "../bridge/persistence";
+import { createPortal } from "react-dom";
+import { Modal } from "./Dialogs";
+import DeviceControls from "./DeviceControls";
+import { useDesignStore } from "../home3d/store/useDesignStore";
+import { loadCareConfig, setTakeover, sendCommand } from "../bridge/persistence";
 import { notify, useHouseStore } from "../bridge/useHouseStore";
 import type { CareSettings, ClimateStatus, Device, Room, RoomSample } from "../types";
 import { DEFAULT_CARE_SETTINGS } from "../types";
@@ -75,7 +80,7 @@ function ClimateTrend({ roomId, climate }: { roomId: string; climate?: ClimateSt
   return (
     <div className="trend">
       <div className="history-heading">
-        <b>历史趋势（最近 {rows.length} 次采样）</b>
+        <b>最近 {rows.length} 次采样</b>
         <select value={metric} onChange={(e) => setMetric(e.target.value as typeof metric)} aria-label="趋势指标">
           <option value="temperature">温度</option>
           <option value="humidity">湿度</option>
@@ -111,12 +116,71 @@ function ClimateTrend({ roomId, climate }: { roomId: string; climate?: ClimateSt
           {new Date(t1).toLocaleTimeString("zh-CN", { hour12: false })}
         </text>
       </svg>
-      <p className="hint">横轴为采样的现实时间；绿色带为舒适区间，橙色虚线为策略目标温度。</p>
+      {metric==="temperature" && <small className="muted-s">绿色区域为舒适范围，橙线为目标温度</small>}
     </div>
   );
 }
 
-function ComfortEditor({ roomId, min, max }: { roomId: string; min?: number; max?: number }) {
+function LightRoles(){
+  const devices=useHouseStore(s=>s.devices);
+  const [roles,setRoles]=useState<Record<string,string>>({});
+  const [pending,setPending]=useState(false);
+  const lights=devices.filter(d=>roles[d.deviceId]);
+  const deviceIds=devices.map(d=>d.deviceId).join(",");
+  useEffect(()=>{api.lightRoles().then(setRoles).catch(e=>notify(errText(e),"error"));},[deviceIds]);
+  if(!lights.length) return null;
+  return <details className="light-roles"><summary>灯具用途</summary>
+    <small>每间房可指定一盏主灯，未指定时自动选择。辅助灯仅参与无人关灯。</small>
+    {lights.map(d=><label className="kv" key={d.deviceId}>{d.name}
+      <select aria-label={d.name+"用途"} disabled={pending || !roles[d.deviceId]} value={roles[d.deviceId]||"AUTO"}
+        onChange={async e=>{
+          const role=e.target.value;
+          const patch:Record<string,string>={[d.deviceId]:role};
+          if(role==="MAIN") for(const other of lights)
+            if(other.roomId===d.roomId && roles[other.deviceId]==="MAIN") patch[other.deviceId]="AUTO";
+          setPending(true);
+          try{setRoles(await api.saveLights(patch));notify("灯具用途已更新");}
+          catch(err){notify(errText(err),"error");}finally{setPending(false);}
+        }}>
+        <option value="AUTO">自动选择</option><option value="MAIN">主灯</option>
+        <option value="AUX">辅助灯</option><option value="NIGHT">小夜灯</option><option value="MANUAL">仅手动</option>
+      </select></label>)}
+  </details>;
+}
+
+function RoomRules({roomId,devices,c}:{roomId:string;devices:Device[];c:ClimateStatus}){
+  const [season,change]=useState(c.season||"WINTER");
+  const [pending,setPending]=useState(false);
+  const range=c.ranges?.[season];
+  return <div className="room-rules">
+    <div className="kv"><span>舒适范围</span>
+      {c.ranges && <select aria-label="设置季节" value={season} onChange={e=>change(e.target.value)}>
+        {Object.keys(c.ranges).map(k=><option key={k} value={k}>{SEASON_TEXT[k]}{k===c.season?"（当前）":""}</option>)}
+      </select>}
+    </div>
+    <ComfortEditor key={season} roomId={roomId} season={season} min={range?.[0]??c.comfortMin} max={range?.[1]??c.comfortMax}/>
+    {!api.isMock() && ["AC","SENSOR"].map(kind=>{
+      const items=devices.filter(d=>d.roomId===roomId && d.typeId===kind);
+      if(items.length<2)return null;
+      const key=kind==="AC"?"acDeviceId":"sensorId";
+      const label=kind==="AC"?"主温控空调":"主温湿度传感器";
+      return <label className="kv" key={kind}>{label}
+        <select aria-label={label} value={c[key]||""} disabled={pending} onChange={async e=>{
+          setPending(true);
+          try{
+            await api.primary(roomId,key,e.target.value);
+            const updated=await api.climate(roomId);
+            const hs=useHouseStore.getState();
+            hs.set({climate:{...hs.climate,[roomId]:updated}});
+            notify(label+"已更新");
+          }catch(err){notify(errText(err),"error");}finally{setPending(false);}
+        }}>{items.map(d=><option key={d.deviceId} value={d.deviceId}>{d.name}{d.online?"":"（离线）"}</option>)}</select>
+      </label>;
+    })}
+  </div>;
+}
+
+function ComfortEditor({ roomId, min, max, season }: { roomId: string; season?:string; min?: number; max?: number }) {
   const [lo, setLo] = useState(String(min ?? ""));
   const [hi, setHi] = useState(String(max ?? ""));
   const [busy, setBusy] = useState(false);
@@ -130,8 +194,11 @@ function ComfortEditor({ roomId, min, max }: { roomId: string; min?: number; max
     if (!Number.isFinite(a) || !Number.isFinite(b) || a < 16 || b > 30 || a >= b) return notify("舒适区间须在 16～30℃ 内，且下限小于上限", "error");
     setBusy(true);
     try {
-      await api.setComfort(roomId, a, b);
-      notify("舒适区间已保存，目标温度立即按新区间计算");
+      await api.setComfort(roomId, a, b, season);
+      const updated=await api.climate(roomId);
+      const hs=useHouseStore.getState();
+      hs.set({climate:{...hs.climate,[roomId]:updated}});
+      notify((SEASON_TEXT[season||""]||"")+"舒适范围已保存");
     } catch (e) {
       notify(errText(e), "error");
     } finally {
@@ -150,9 +217,25 @@ function ComfortEditor({ roomId, min, max }: { roomId: string; min?: number; max
 }
 
 function RoomCard({ room, devices, sample, climate, admin, takeoverMinutes }: { room: Room; devices: Device[]; sample?: RoomSample; climate?: ClimateStatus; admin: boolean; takeoverMinutes: number }) {
-  const sensor = devices.find((d) => d.typeId === "SENSOR" && d.roomId === room.id);
-  const ac = devices.find((d) => d.typeId === "AC" && d.roomId === room.id);
+  const sensor = devices.find((d) => d.typeId === "SENSOR" && d.roomId === room.id && (!climate?.sensorId || d.deviceId===climate.sensorId));
+  if(sample?.sensorId && sensor?.deviceId!==sample.sensorId) sample=undefined;
+  const ac = devices.find(d => d.typeId === "AC" && d.roomId === room.id && (!climate?.acDeviceId || d.deviceId === climate.acDeviceId));
+  const [switching,setSwitching]=useState(false);
+  const [controls,setControls]=useState(false);
+  const acType=useHouseStore(s=>s.types.find(t=>t.deviceType==="AC"));
+  const command=useHouseStore(s=>s.command);
+  function openAc(){
+    if(!ac) return;
+    const hs=useHouseStore.getState();
+    const design=useDesignStore.getState();
+    const icon=design.objects.find((o:{deviceId?:string|null})=>String(o.deviceId)===ac.deviceId);
+    if(icon && (hs.shared || hs.session?.role==="elder")){
+      design.selectObject(icon.id);
+      hs.set({rightTab:"inspect",problems:null});
+    } else setControls(true);
+  }
   const presence = devices.find((d) => d.typeId === "PRESENCE" && d.roomId === room.id);
+  const shared = useHouseStore(s => s.shared);
   const [minutes, setMinutes] = useState(takeoverMinutes);
   useEffect(() => setMinutes(takeoverMinutes), [takeoverMinutes]);
   const temp = climate?.temperature ?? sample?.temperature;
@@ -162,54 +245,83 @@ function RoomCard({ room, devices, sample, climate, admin, takeoverMinutes }: { 
   const action = climate?.action ?? "MANUAL_ONLY";
   const remain = climate?.manualOverrideUntil ? Math.max(0, Math.round((Date.parse(climate.manualOverrideUntil) - Date.parse(climate.evaluatedAt)) / 60_000)) : null;
   const acState = ac?.state ?? {};
+  const [details,setDetails]=useState(false);
+  const [trend,setTrend]=useState(false);
+  const target=climate?.targetTemperature;
+  const paused=action==="OFF" || action.startsWith("PAUSED") || action==="NO_DATA";
+  const status=!climate?"等待读数":action==="OFF"?"离家暂停":action==="HOLD"?"温度稳定":action==="VENTILATE"?"建议通风":paused && action!=="PAUSED_MANUAL"?"暂停调节":ACTION_TEXT[action];
+  const note=!climate?"":action==="OFF"?"离家期间暂停调温，检测到有人后恢复":
+    action==="PAUSED_MANUAL"?"":paused ? climate.explanation:
+    action==="HEAT"||action==="COOL" ? (action==="HEAT"?"室温偏低":"室温偏高")+
+      (acState.power && acState.mode===action ? (action==="HEAT"?"，正在升温":"，正在降温"):"，等待空调响应"):
+    action==="DEHUMIDIFY"?"湿度偏高，优先除湿":"";
+  const who=presence?.online ? presence.state.presence : undefined;
   return (
-    <div className="care-card" data-testid={`climate-${room.id}`}>
+    <div className="care-card room-climate" data-testid={`climate-${room.id}`}>
       <div className="care-title">
         <b>{room.name}</b>
-        {sensor && !sensor.online && <span className="badge dirty">传感器离线</span>}
-        {stale && <span className="badge dirty">读数过期</span>}
-        <span style={{ flex: 1 }} />
-        <span className={`act tone-${ACTION_TONE[action]}`}>{climate ? ACTION_TEXT[action] : "等待温控数据"}</span>
+        {presence && (!admin || shared) && <small>{who===true?"有人":who===false?"无人":"状态未知"}</small>}
+        <span style={{flex:1}}/>
+        <span className={`act tone-${ACTION_TONE[action]}`}>{status}</span>
       </div>
-      {temp !== undefined ? (
-        <div className="care-reading">
-          <span className="big">{temp.toFixed(1)}</span>
-          <span>℃</span>
-          <span className="hum">湿度 {Math.round(hum ?? 0)}%</span>
-        </div>
-      ) : (
-        <div className="empty">{climate ? "暂无采样，请检查设备模拟器" : "等待读取温湿度"}</div>
-      )}
+      <div className="care-reading">
+        <span className="big">{temp!=null ? temp.toFixed(1) : "—"}</span>℃
+        <span className="hum">湿度 {hum!=null ? Math.round(hum)+"%" : "—"}</span>
+      </div>
+      <div className="climate-values">
+        <div>舒适范围<b>{climate?.comfortMin!=null ? `${climate.comfortMin}～${climate.comfortMax}℃`:"—"}</b></div>
+        <div>目标温度<b>{target!=null && !paused ? target+"℃":"—"}</b></div>
+        <div>空调状态<b>{!ac?"未配置":!ac.online?"离线":acState.power===true?AC_MODE_TEXT[String(acState.mode)]??"已开启":acState.power===false?"已关闭":"未知"}</b></div>
+      </div>
+      {note && <div className="climate-note">{note}</div>}
+      {(stale || sensor?.online===false) && <div className="danger">{stale?"上次读数已过期":"传感器离线"}</div>}
+      {ac && climate && action !== "MANUAL_ONLY" && (
+        <div className="takeover">
+          {controls && climate.manualOverride && createPortal(
+            <Modal title={ac.name} onClose={()=>setControls(false)}>
+              <div className="ehc"><DeviceControls hideHistory device={ac} type={acType} deviceId={ac.deviceId} command={command} onCommand={sendCommand}/></div>
+            </Modal>,document.body)}
+          {climate.manualOverride ? (
+            <>
+              <span className="manual">
+                {remain != null ? `约 ${remain} 分钟后恢复自动控制` : "手动控制中"}
+              </span>
+              <button onClick={openAc}>调节空调</button>
+              <button className="primary" onClick={() => {setControls(false);void setTakeover(room.id, false)}} data-testid={`resume-${room.id}`}>
+                恢复自动控制
+              </button>
+            </>
+          ) : (
+            <>
 
-      <div className="kv">
-        <span>舒适区间</span>
-        {admin && climate ? <ComfortEditor roomId={room.id} min={climate.comfortMin} max={climate.comfortMax} /> : <b>{climate?.comfortMin != null ? `${climate.comfortMin}～${climate.comfortMax}℃` : "—"}</b>}
-      </div>
-      <div className="kv">
-        <span>动态目标（策略计算）</span>
-        <b className="target">{climate?.targetTemperature != null ? `${climate.targetTemperature}℃，${climate.targetTemperature - climate.hysteresis}～${climate.targetTemperature + climate.hysteresis}℃ 内保持` : "—"}</b>
-      </div>
-      <div className="kv">
-        <span>空调实际回报</span>
-        <b>
-          {!ac
-            ? "本房间无空调"
-            : !ac.online
-              ? "离线"
-              : `${acState.power ? "开" : "关"} · ${AC_MODE_TEXT[String(acState.mode)] ?? String(acState.mode ?? "—")} · 设定 ${acState.targetTemperature ?? "—"}℃`}
-        </b>
-      </div>
-      {ac?.online && <div className="kv"><span>回报时间</span><b>{clock(ac.updatedAt)}</b></div>}
-      <div className="kv">
-        <span>采样时间</span>
-        <b>{sampledAt ? new Date(sampledAt).toLocaleTimeString("zh-CN", { hour12: false }) : "—"}</b>
-      </div>
-      {presence && (
-        <div className="kv">
-          <span>人体存在</span>
-          <b>{presence.state.presence === true ? `有人 · ${LEVEL[Number(presence.state.activityLevel ?? 0)] ?? ""}` : presence.state.presence === false ? "无人" : "暂无读数"}</b>
+              <select value={minutes} onChange={(e) => setMinutes(Number(e.target.value))} aria-label="接管时长" style={{ width: 92 }}>
+                {[30, 60, 120, 240].concat([takeoverMinutes]).filter((v, i, a) => a.indexOf(v) === i).sort((a, b) => a - b).map((m) => (
+                  <option key={m} value={m}>
+                    {m} 分钟
+                  </option>
+                ))}
+              </select>
+              <button disabled={switching || !ac.online} onClick={async()=>{
+                setSwitching(true);
+                const ok=await setTakeover(room.id,true,minutes);
+                setSwitching(false);
+                if(ok) openAc();
+              }} data-testid={`takeover-${room.id}`}>
+                {switching?"切换中…":!ac.online?"空调离线":"切换为手动控制"}
+              </button>
+            </>
+          )}
         </div>
       )}
+      <div className="climate-tools">
+        <button className="link" aria-expanded={details} onClick={()=>setDetails(!details)}><ChevronDown size={15}/>{details?"收起详情":"查看详情"}</button>
+        {(!admin || shared) && <button className="link" aria-expanded={trend} onClick={()=>setTrend(!trend)}><ChartLine size={15}/>温湿度趋势</button>}
+      </div>
+      {details && <div className="climate-info">
+        {admin && climate && <RoomRules roomId={room.id} devices={devices} c={climate}/>}
+        {who===true && (!admin || shared) && <div className="kv"><span>活动状态</span><b>{LEVEL[Number(presence?.state.activityLevel)] ?? "未知"}</b></div>}
+        <div className="kv"><span>采样时间</span><b>{sampledAt?new Date(sampledAt).toLocaleTimeString("zh-CN",{hour12:false}):"—"}</b></div>
+        {ac?.online && <div className="kv"><span>空调反馈</span><b>{acState.targetTemperature!=null && `设定 ${acState.targetTemperature}℃ · `}{clock(ac.updatedAt)}</b></div>}
       {climate?.lastCommand && (
         <div className="kv">
           <span>最近自动命令</span>
@@ -220,47 +332,9 @@ function RoomCard({ room, devices, sample, climate, admin, takeoverMinutes }: { 
         </div>
       )}
 
-      {climate && climate.reasons.length > 0 && (
-        <details className="reasons" open={action !== "HOLD"}>
-          <summary>调节依据</summary>
-          <ol>
-            {climate.reasons.map((r, i) => (
-              <li key={i}>{r}</li>
-            ))}
-          </ol>
-        </details>
-      )}
-      {climate && action === "MANUAL_ONLY" && <p className="hint">当前仅支持手动调节空调。</p>}
-
-      {ac && climate && action !== "MANUAL_ONLY" && (
-        <div className="takeover">
-          {climate.manualOverride ? (
-            <>
-              <span className="manual">
-                手动控制中{remain != null && <>，剩余约 {remain} 分钟（至 {clock(climate.manualOverrideUntil)}）</>}；到期后按最新读数自动判断
-              </span>
-              <button className="primary" onClick={() => void setTakeover(room.id, false)} data-testid={`resume-${room.id}`}>
-                恢复自动控制
-              </button>
-            </>
-          ) : (
-            <>
-              <span className="muted-s">自动控制中；在“设备控制”里调空调也会自动转为手动接管</span>
-              <select value={minutes} onChange={(e) => setMinutes(Number(e.target.value))} aria-label="接管时长" style={{ width: 92 }}>
-                {[30, 60, 120, 240].concat([takeoverMinutes]).filter((v, i, a) => a.indexOf(v) === i).sort((a, b) => a - b).map((m) => (
-                  <option key={m} value={m}>
-                    {m} 分钟
-                  </option>
-                ))}
-              </select>
-              <button onClick={() => void setTakeover(room.id, true, minutes)} data-testid={`takeover-${room.id}`}>
-                手动接管
-              </button>
-            </>
-          )}
-        </div>
-      )}
-      <ClimateTrend roomId={room.id} climate={climate} />
+        {climate?.reasons.length ? <details className="reasons"><summary>调节依据</summary><ol>{climate.reasons.map((r,i)=><li key={i}>{r}</li>)}</ol></details>:null}
+      </div>}
+      {trend && (!admin || shared) && <ClimateTrend key={climate?.sensorId} roomId={room.id} climate={climate}/>}
     </div>
   );
 }
@@ -279,7 +353,7 @@ function SettingsCard({ admin }: { admin: boolean }) {
     <div className="field" key={k}>
       <label>{label}</label>
       <div className="row">
-        <input type="number" min={min} max={max} step={step} value={String(form[k])} onChange={(e) => setForm({ ...form, [k]: Number(e.target.value) })} disabled={!admin || !!missing} />
+        <input type="number" aria-label={label} min={min} max={max} step={step} value={String(form[k])} onChange={(e) => setForm({ ...form, [k]: Number(e.target.value) })} disabled={!admin || !!missing} />
         <span className="unit">{unit}</span>
       </div>
     </div>
@@ -287,6 +361,7 @@ function SettingsCard({ admin }: { admin: boolean }) {
   const save = async () => {
     setBusy(true);
     try {
+      if (form.tempLow >= form.tempHigh) throw new Error("低温阈值须小于高温阈值");
       const saved = await api.saveCareSettings(form);
       useHouseStore.getState().set({ careSettings: saved });
       notify("阈值已保存，规则立即按新值判断");
@@ -297,23 +372,31 @@ function SettingsCard({ admin }: { admin: boolean }) {
       setBusy(false);
     }
   };
-  const summary = `夜间 ${s.nightStart}～${s.nightEnd}；光照 ≤ ${s.nightLightLevel} 且有活动时开走廊小夜灯（${s.nightLightBrightness}%），${s.nightLightOffMinutes} 分钟无活动关闭；房间无人 ${s.vacancyOffMinutes} 分钟关灯；白天 ${s.inactivityHours} 小时无活动提醒；湿度 > ${s.humidityHigh}% 除湿；手动接管 ${s.takeoverMinutes} 分钟。`;
   return (
-    <div className="care-card settings">
-      <div className="care-title">
-        <b>照明与关怀规则</b>
-        <span style={{ flex: 1 }} />
-        {admin && (
-          <button className="link" onClick={() => setOpen(!open)}>
-            {open ? "收起" : "修改阈值"}
-          </button>
-        )}
-      </div>
-      {missing && <div className="notice">{missing}</div>}
-      <p className="hint">{summary}</p>
-      {!admin && <p className="hint">这些规则由家人设置。</p>}
-      {admin && open && (
-        <>
+    <div className="climate-settings">
+      <button className="link" aria-expanded={open} onClick={()=>setOpen(!open)}><Settings2 size={16}/>{open?"收起设置":"关怀设置"}</button>
+      {open && <div className="care-card settings">
+        {missing && <div className="notice">{missing}</div>}
+        {!admin && <>
+          <div className="kv"><span>夜间时段</span><b>{s.nightStart}～{s.nightEnd}</b></div>
+          <div className="kv"><span>小夜灯</span><b>光照 ≤ {s.nightLightLevel} 且有活动时亮 {s.nightLightBrightness}%</b></div>
+          <div className="kv"><span>小夜灯延时关闭</span><b>{s.nightLightOffMinutes} 分钟</b></div>
+          <div className="kv"><span>无人关灯</span><b>{s.vacancyOffMinutes} 分钟</b></div>
+          <div className="kv"><span>白天无活动提醒</span><b>{s.inactivityHours} 小时</b></div>
+          <div className="kv"><span>自动除湿</span><b>湿度超过 {s.humidityHigh}%</b></div>
+          <div className="kv"><span>默认接管时长</span><b>{s.takeoverMinutes} 分钟</b></div>
+          <details>
+            <summary>温控提醒</summary>
+            <div className="kv"><span>室温低于 {s.tempLow}℃</span><b>{s.lowMinutes} 分钟</b></div>
+            <div className="kv"><span>室温高于 {s.tempHigh}℃</span><b>{s.highMinutes} 分钟</b></div>
+            <div className="kv"><span>湿度超过 {s.humidityAlert}%</span><b>{s.humidMinutes} 分钟</b></div>
+            <div className="kv"><span>升降温不足 {s.minChange}℃</span><b>{s.ineffectiveMinutes} 分钟</b></div>
+            <div className="kv"><span>控制连续失败</span><b>{s.failureLimit} 次</b></div>
+            <div className="kv"><span>极端温度</span><b>低于 {s.extremeLow}℃ 或高于 {s.extremeHigh}℃ 持续 {s.extremeMinutes} 分钟</b></div>
+            <div className="kv"><span>温控中断</span><b>{s.pauseMinutes} 分钟</b></div>
+          </details>
+        </>}
+        {admin && <>
           <div className="grid2">
             <div className="field">
               <label>夜间开始</label>
@@ -331,14 +414,33 @@ function SettingsCard({ admin }: { admin: boolean }) {
             {num("humidityHigh", "高湿除湿阈值", "%", 40, 95)}
             {num("takeoverMinutes", "手动接管默认时长", "分钟", 5, 720)}
           </div>
+          {!api.isMock() && <LightRoles/>}
+          <details style={{marginTop:12}}>
+            <summary style={{cursor:"pointer", marginBottom:10}}>温控提醒</summary>
+            <div className="grid2">
+              {num("tempLow","室温低于","℃",-20,50)}
+              {num("lowMinutes","低温持续","分钟",1,720)}
+              {num("tempHigh","室温高于","℃",-20,50)}
+              {num("highMinutes","高温持续","分钟",1,720)}
+              {num("humidityAlert","湿度超过","%",1,99)}
+              {num("humidMinutes","高湿持续","分钟",1,720)}
+              {num("ineffectiveMinutes","制热或制冷时长","分钟",1,720)}
+              {num("minChange","升降温不足","℃",0.1,10,0.1)}
+              {num("failureLimit","连续控制失败","次",1,20)}
+              {num("extremeLow","极端低温","℃",-40,49)}
+              {num("extremeHigh","极端高温","℃",-19,70)}
+              {num("extremeMinutes","极端温度持续","分钟",1,720)}
+              {num("pauseMinutes","温控中断持续","分钟",1,720)}
+            </div>
+          </details>
           <div className="modal-actions">
             <button onClick={() => setForm(s)}>还原</button>
             <button className="primary" disabled={busy || !!missing} onClick={() => void save()} data-testid="settings-save">
               {busy ? "保存中…" : "保存阈值"}
             </button>
           </div>
-        </>
-      )}
+        </>}
+      </div>}
     </div>
   );
 }
@@ -390,53 +492,20 @@ export default function TemperatureCare(p: Props) {
   const admin = session?.role === "child";
   const sensorRooms = p.rooms.filter((r) => p.devices.some((d) => d.typeId === "SENSOR" && d.roomId === r.id));
   const scene = Object.values(climate).find((c) => c.scene)?.scene;
-  const gas = p.devices.find((d) => d.typeId === "GAS_ALARM");
-  const nightLight = p.devices.find((d) => d.typeId === "LIGHT" && /走廊|小夜灯/.test(d.name));
   return (
     <div className="panel-body">
       {p.error && <div className="error-box">{p.error}</div>}
-      <div className="env-bar">
-        <div title="模拟器的时钟，夜间、2 分钟无活动、3 小时无活动等规则按它计时；卡片里的采样 / 回报时间是现实时间">
-          <span>模拟时间（规则计时）</span>
-          <b>{env?.simTime ? clock(env.simTime, true) : "—"}</b>
-        </div>
-        <div>
-          <span>季节 / 室外</span>
-          <b>
-            {SEASON_TEXT[env?.season ?? ""] ?? env?.season ?? "—"} · {env?.outdoorTemperature != null ? `${env.outdoorTemperature}℃` : "—"}
-          </b>
-        </div>
-        <div>
-          <span>光照</span>
-          <b>{env?.lightLevel ?? "—"}</b>
-        </div>
-        <div>
-          <span>当前场景</span>
-          <b>{scene ? SCENE_TEXT[scene] ?? scene : "—"}</b>
-        </div>
-        {nightLight && (
-          <div>
-            <span>走廊小夜灯</span>
-            <b>{!nightLight.online ? "离线" : nightLight.state.power ? `开 · ${nightLight.state.brightness ?? ""}%` : "关"}</b>
-          </div>
-        )}
-        {gas && (
-          <div>
-            <span>燃气</span>
-            <b className={gas.state.alarm === true ? "danger" : ""}>{!gas.online ? "离线" : gas.state.alarm === true ? "报警！" : "正常"}</b>
-          </div>
-        )}
+      <div className="climate-top">
+        <b>{SEASON_TEXT[env?.season ?? ""] ?? "—"} · 室外 {env?.outdoorTemperature!=null?env.outdoorTemperature+"℃":"—"}</b>
+        <span>模拟时间 {env?.simTime?clock(env.simTime,true):"—"}</span>
       </div>
+      <div className="climate-scene">当前场景　{scene ? SCENE_TEXT[scene] ?? scene : "日常"}</div>
+      <SettingsCard admin={admin}/>
       {sensorRooms.length === 0 && <div className="empty">还没有温湿度传感器</div>}
       {sensorRooms.map((room) => (
         <RoomCard key={room.id} room={room} devices={p.devices} sample={p.samples.find((x) => x.roomId === room.id)} climate={climate[room.id]} admin={admin} takeoverMinutes={settings?.takeoverMinutes ?? DEFAULT_CARE_SETTINGS.takeoverMinutes} />
       ))}
-      <SettingsCard admin={admin} />
       <MockSimCard />
-      <p className="hint">
-        数据来自设备模拟器（无真实硬件），温控只对模拟环境作承诺。规则冲突优先级：离家 &gt; 手动接管 &gt; 传感器异常 &gt; 制热/制冷 &gt; 除湿 &gt; 保持。
-        {p.lastRefresh && <> 最近刷新 {new Date(p.lastRefresh).toLocaleTimeString("zh-CN", { hour12: false })}。</>}
-      </p>
     </div>
   );
 }

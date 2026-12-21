@@ -35,6 +35,38 @@ class AutomationController {
     @PutMapping("/care-settings")
     Map<String,Object> configure(@RequestBody Map<String,Object> body) { return automation.settings(body); }
 
+    @PostMapping("/heartbeat")
+    void heartbeat(@RequestBody List<Long> ids) { automation.heartbeat(ids); }
+
+    @GetMapping("/notifications")
+    Map<String,Boolean> notifications() { return Map.of("muted",events.muted()); }
+
+    @PutMapping("/notifications")
+    void notifications(@RequestBody Map<String,Object> body) {
+        events.mute(CareRuntime.bool(body.get("muted"),"muted"));
+    }
+
+    @GetMapping("/lighting-roles")
+    Map<String,String> roles(){return automation.lightingRoles(null);}
+    @PutMapping("/lighting-roles")
+    Map<String,String> roles(@RequestBody Map<String,String> body){return automation.lightingRoles(body);}
+    @PostMapping("/scenes/recommend")
+    Map<String,Object> recommend(){return scenes.recommend();}
+
+    @GetMapping("/privacy")
+    Map<String,Object> privacy(Authentication user) { return events.privacy(user.getName()); }
+
+    @PutMapping("/privacy")
+    Map<String,Object> privacy(Authentication user,@RequestBody Map<String,Object> body) {
+        return events.share(user,String.valueOf(body.getOrDefault("username","child")),CareRuntime.bool(body.get("granted"),"granted"));
+    }
+
+    @PutMapping("/alerts/{id}/false-positive")
+    void markFalse(@PathVariable long id,Authentication user) { events.markFalse(id,user); }
+
+    @DeleteMapping("/alerts/{id}/false-positive")
+    void undoFalse(@PathVariable long id, Authentication user){ events.undoFalse(id,user); }
+
     @GetMapping("/alerts")
     List<Map<String,Object>> alerts(Authentication user,@RequestParam(defaultValue="all") String status) {
         return events.alerts(user,status);
@@ -67,6 +99,9 @@ class AutomationController {
         scenes.delete(id);
         return Map.of("id",id);
     }
+
+    @GetMapping("/scenes/{id}/check")
+    Map<String,String> check(@PathVariable long id) { return scenes.check(id); }
 
     @PostMapping("/scenes/{id}/execute")
     Map<String,Object> execute(@PathVariable long id,Authentication user) { return scenes.execute(id,user.getName()); }

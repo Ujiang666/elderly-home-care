@@ -50,7 +50,7 @@ export const ACTION_TONE: Record<ClimateAction, string> = {
   MANUAL_ONLY: "muted",
 };
 
-export const ALERT_TEXT: Record<AlertType, string> = { GAS: "燃气报警", INACTIVITY: "久无活动", DEVICE_OFFLINE: "设备离线", NIGHT_LIGHT: "夜间照明" };
+export const ALERT_TEXT: Record<AlertType, string> = { AC_FAILED: "控制失败", TEMP_EXTREME: "极端温度", TEMP_LOW: "室温过低", TEMP_HIGH: "室温过高", HUMID_HIGH: "湿度过高", AC_WEAK: "温控效果不佳", CLIMATE_PAUSED: "温控中断", GAS: "燃气报警", INACTIVITY: "久无活动", DEVICE_OFFLINE: "设备离线", NIGHT_LIGHT: "夜间照明" };
 export const LEVEL_TEXT: Record<AlertLevel, string> = { URGENT: "紧急", WARN: "提醒", INFO: "通知" };
 
 export const SEASON_TEXT: Record<string, string> = { WINTER: "冬季", SUMMER: "夏季", SPRING: "春季", AUTUMN: "秋季" };

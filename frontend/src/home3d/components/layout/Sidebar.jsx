@@ -32,7 +32,7 @@ const typeToItem = (t) => {
     elevation: p.elevation,
     color: p.color,
     category: t.category,
-    sketch: sketchDataUrl(t.typeId, categoryOf(t.deviceType, t.backendCategory)),
+    sketch: t.sketch || sketchDataUrl(t.typeId, categoryOf(t.deviceType, t.backendCategory)),
     caps: t.capabilities.map((c) => (c.writable ? c.label : `${c.label}(只读)`)).join(' · '),
   };
 };
@@ -93,7 +93,7 @@ export default function Sidebar({ onNewType }) {
                   active: isDrawingWall,
                   icon: Square,
                   title: isDrawingWall ? '正在画墙' : '画墙',
-                  hint: isDrawingWall ? '点击起点、再点击终点；再点这里退出' : '墙的两端必须在同一个房间内',
+                  hint: isDrawingWall ? '房间外连续点击各顶点，回到起点闭合' : '房间内画隔墙，空白处围成新房间',
                   onClick: toggleWallDrawing,
                   testId: 'wall-tool-toggle',
                 },

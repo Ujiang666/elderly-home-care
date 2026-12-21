@@ -9,4 +9,5 @@ CREATE DATABASE IF NOT EXISTS elderly_home_care
 
 CREATE USER IF NOT EXISTS 'ehc'@'localhost' IDENTIFIED BY 'change-me';
 GRANT ALL PRIVILEGES ON elderly_home_care.* TO 'ehc'@'localhost';
+GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, REFERENCES ON `ehchome%`.* TO 'ehc'@'localhost';
 FLUSH PRIVILEGES;

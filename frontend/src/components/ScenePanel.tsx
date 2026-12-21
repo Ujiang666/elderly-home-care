@@ -1,5 +1,4 @@
-// F5 一键场景：右侧栏顶部的“回家 / 离家 / 睡眠”快捷入口、场景列表与逐台执行结果、管理员的场景编辑器。
-// 场景执行由后端完成（检查权限、在线、参数 → 下发 → 汇总），页面只展示后端返回的逐条结果。
+import { House, DoorOpen, Moon, Play } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../api/client";
@@ -9,33 +8,28 @@ import type { CapabilitySpec, Device, FurnitureType, Room, Scene, SceneAction, S
 import { RUN_TEXT, STEP_TEXT, STEP_TONE, capsOf, clock, triggerText, valueText } from "./careText";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
-const QUICK = [
-  { code: "HOME", label: "回家", icon: "🏠" },
-  { code: "AWAY", label: "离家", icon: "🚪" },
-  { code: "SLEEP", label: "睡眠", icon: "🌙" },
-];
+const sceneIcons: Record<string, typeof House> = { HOME: House, AWAY: DoorOpen, SLEEP: Moon };
 
-/** 右侧栏顶部常驻的三个一键入口：老人和管理员都可以点 */
 export function SceneQuickBar() {
   const scenes = useHouseStore((s) => s.scenes);
   const busy = useHouseStore((s) => s.sceneBusy);
-  const missing = useHouseStore((s) => s.missing.scenes);
+  const shortcuts = scenes.filter(s => s.enabled && (s.quick ?? s.builtin));
+  if (!shortcuts.length) return null;
   return (
-    <div className="scene-quick" role="group" aria-label="一键场景">
-      {QUICK.map((q) => {
-        const scene = scenes.find((s) => s.code === q.code);
-        const running = !!scene && busy === scene.id;
-        const title = missing ? missing : !scene ? `没有找到「${q.label}」场景` : !scene.enabled ? `「${scene.name}」已停用` : `一键执行「${scene.name}」`;
+    <div className="scene-quick" role="group" aria-label="一键场景"
+      onWheel={e=>{
+        const bar=e.currentTarget;
+        if(e.deltaX || e.ctrlKey || bar.scrollWidth<=bar.clientWidth)return;
+        bar.scrollLeft+=e.deltaY;
+      }}>
+      {shortcuts.map(scene => {
+        const Icon = sceneIcons[scene.code] ?? Play;
         return (
-          <button
-            key={q.code}
-            className={running ? "running" : ""}
-            disabled={!scene || !scene.enabled || !!busy}
-            title={title}
-            data-testid={`quick-${q.code}`}
-            onClick={() => scene && void runScene(scene.id)}
-          >
-            <span aria-hidden>{q.icon}</span> {running ? "执行中…" : q.label}
+          <button key={scene.id} disabled={!!busy} className={busy===scene.id?"running":""}
+            title={`一键执行「${scene.name}」`} data-testid={`quick-${scene.code}`}
+            onClick={()=>void runScene(scene.id)}>
+            <Icon aria-hidden size={16} strokeWidth={1.8}/>
+            <span>{busy===scene.id?"执行中…":scene.name}</span>
           </button>
         );
       })}
@@ -94,8 +88,10 @@ export default function ScenePanel({ rooms }: { rooms: Room[] }) {
   const missing = useHouseStore((s) => s.missing.scenes);
   const set = useHouseStore((s) => s.set);
   const admin = session?.role === "child";
+  const [generating,generate]=useState(false);
   const [editing, setEditing] = useState<Scene | "new" | null>(null);
   const [history, setHistory] = useState<{ sceneId: string; rows: SceneExecution[] } | null>(null);
+  const missingSensors = rooms.filter(r => !devices.some(d => d.typeId==="PRESENCE" && d.roomId===r.id));
   const roomName = (id?: string) => rooms.find((r) => r.id === id)?.name ?? (id ? `房间 ${id}` : "—");
 
   const toggle = async (s: Scene) => {
@@ -148,8 +144,21 @@ export default function ScenePanel({ rooms }: { rooms: Room[] }) {
           </button>
         )}
       </div>
-      {!admin && <p className="hint">老人账号可以执行已有场景；场景的条件和动作由家人配置。</p>}
-      {scenes.length === 0 && !missing && <div className="empty">还没有场景</div>}
+
+      {admin && !missing && !api.isMock() && ["HOME","AWAY","SLEEP"].some(code=>!scenes.some(s=>s.code===code)) &&
+        <div className="recommend-scenes">
+          {devices.some(d=>["AC","LIGHT","CURTAIN"].includes(d.typeId) || ("power" in d.state && "brightness" in d.state)) ? <>
+            <span>根据现有设备补充回家、离家和睡眠场景，保留已有设置。</span>
+            <button className="link" disabled={generating} onClick={async()=>{
+              if(!window.confirm("生成后即可使用。离家默认全屋无人 60 分钟触发，睡眠默认每天 22:30 触发。继续吗？")) return;
+              generate(true);
+              try{const result=await api.recommendScenes();await loadCareConfig();
+                notify(result.added.length?"已生成"+result.added.join("、"):"没有可补充的场景，请检查灯具用途或同名场景");
+              }catch(e){notify((e as Error).message,"error");}finally{generate(false);}
+            }}>{generating?"生成中…":"生成推荐场景"}</button>
+          </>:<span>添加灯、空调或窗帘后，可生成推荐场景。</span>}
+        </div>}
+      {scenes.length === 0 && !missing && !admin && <div className="empty">还没有场景</div>}
       {scenes.map((s) => (
         <div key={s.id} className={`scene-card ${s.enabled ? "" : "disabled"}`}>
           <div className="scene-card-head">
@@ -161,23 +170,23 @@ export default function ScenePanel({ rooms }: { rooms: Room[] }) {
               {busy === s.id ? "执行中…" : "执行"}
             </button>
           </div>
-          <div className="muted-s">
-            {triggerText(s.trigger, roomName)} · {s.actions.length} 条动作
-            {s.actions.some((a) => a.delaySeconds > 0) && " · 含延时"}
+          <div className="scene-condition">
+            {s.code==="AWAY" && s.trigger.type==="SENSOR" ? `全屋连续无人 ${s.trigger.minutes ?? 60} 分钟后执行` : triggerText(s.trigger,roomName)}
           </div>
-          <ul className="scene-actions">
-            {s.actions.slice(0, 6).map((a, i) => {
-              const dev = devices.find((d) => d.deviceId === a.deviceId);
-              const cap = capsOf(dev, types).find((c) => c.key === a.capability);
-              return (
-                <li key={i}>
-                  {dev?.name ?? <span className="danger">设备 {a.deviceId} 已删除</span>} · {cap?.label ?? a.capability} → {valueText(a.value, cap, a.useTarget)}
-                  {a.delaySeconds > 0 && <small>（延时 {a.delaySeconds} 秒）</small>}
-                </li>
-              );
+          {s.code==="AWAY" && s.trigger.type==="SENSOR" && missingSensors.length>0 &&
+            <div className="notice">{missingSensors.map(r=>r.name).join("、")}缺少人体存在传感器，暂时无法自动离家。请在清单中新增设备。</div>}
+          <details className="scene-plan">
+            <summary>查看操作（{new Set(s.actions.map(a=>a.deviceId)).size} 台设备）</summary>
+            {s.actions.map((a,i)=>{
+              const dev=devices.find(d=>d.deviceId===a.deviceId);
+              const cap=capsOf(dev,types).find(c=>c.key===a.capability);
+              const value=valueText(a.value,cap,a.useTarget);
+              return <div className="scene-line" key={i}>
+                <span>{s.actions[i-1]?.deviceId!==a.deviceId ? dev?.name ?? "已删除设备" : ""}</span>
+                <span>{a.delaySeconds>0 && `${a.delaySeconds} 秒后 `}{a.capability==="power" ? (a.value?"打开":"关闭") : a.useTarget?"自动调温":`${cap?.label ?? a.capability} ${value}`}</span>
+              </div>
             })}
-            {s.actions.length > 6 && <li className="muted-s">…另有 {s.actions.length - 6} 条</li>}
-          </ul>
+          </details>
           <div className="scene-card-foot">
             <button className="link" onClick={() => void showHistory(s)}>
               {history?.sceneId === s.id ? "收起记录" : "执行记录"}
@@ -203,7 +212,8 @@ export default function ScenePanel({ rooms }: { rooms: Room[] }) {
               {history.rows.length === 0 && <li className="muted-s">还没有执行记录</li>}
               {history.rows.map((h) => (
                 <li key={h.executionId}>
-                  <span>{clock(h.startedAt, true)}</span> <b>{RUN_TEXT[h.status]}</b> <span className="muted-s">{h.summary}</span>
+                  <div className="scene-line"><time>{clock(h.startedAt,true)}</time><b>{RUN_TEXT[h.status]}</b></div>
+                  {h.status!=="SUCCESS" && <small>{h.summary}</small>}
                 </li>
               ))}
             </ul>
@@ -266,6 +276,7 @@ function SceneEditor({ scene, rooms, devices, types, onClose }: { scene: Scene |
   const controllable = useMemo(() => devices.filter((d) => capsOf(d, types).some((c) => c.writable)), [devices, types]);
   const presenceRooms = rooms.filter((r) => devices.some((d) => d.typeId === "PRESENCE" && d.roomId === r.id));
   const [name, setName] = useState(scene?.name ?? "");
+  const [quick,setQuick] = useState(scene?.quick ?? scene?.builtin ?? false);
   const [enabled, setEnabled] = useState(scene?.enabled ?? true);
   const [trigger, setTrigger] = useState<SceneTrigger>(scene?.trigger ?? { type: "MANUAL" });
   const [actions, setActions] = useState<SceneAction[]>(scene?.actions ?? []);
@@ -293,7 +304,8 @@ function SceneEditor({ scene, rooms, devices, types, onClose }: { scene: Scene |
   const check = (): string => {
     if (!name.trim() || name.trim().length > 30) return "场景名称须为 1～30 个字";
     if (trigger.type === "SCHEDULE" && !/^([01]\d|2[0-3]):[0-5]\d$/.test(trigger.time ?? "")) return "请填写定时触发的时间（HH:MM）";
-    if (trigger.type === "SENSOR" && !trigger.roomId) return "请选择触发房间";
+    if (scene?.code==="AWAY" && trigger.type==="SENSOR" && (trigger.minutes??0)<1) return "无人时长至少为 1 分钟";
+    if (scene?.code!=="AWAY" && trigger.type === "SENSOR" && !trigger.roomId) return "请选择触发房间";
     if (!actions.length) return "至少需要一条动作";
     for (const [i, a] of actions.entries()) {
       const dev = devices.find((d) => d.deviceId === a.deviceId);
@@ -312,7 +324,7 @@ function SceneEditor({ scene, rooms, devices, types, onClose }: { scene: Scene |
     if (problem) return setError(problem);
     setSaving(true);
     try {
-      await api.saveScene({ id: scene?.id, name, enabled, trigger, actions, updatedAt: undefined });
+      await api.saveScene({ id: scene?.id, name, enabled, quick, trigger, actions, updatedAt: undefined });
       await loadCareConfig();
       notify(`场景「${name.trim()}」已保存，下次触发立即使用新配置`);
       onClose();
@@ -347,10 +359,14 @@ function SceneEditor({ scene, rooms, devices, types, onClose }: { scene: Scene |
             </div>
           </div>
 
+          <label className="scene-pin">
+            <input type="checkbox" checked={quick} onChange={e=>setQuick(e.target.checked)} />
+            添加到快捷栏{!enabled && quick && "（启用后显示）"}
+          </label>
           <div className="field">
             <label>触发条件</label>
             <div className="seg">
-              {(["MANUAL", "SCHEDULE", "SENSOR"] as const).map((t) => (
+              {(["MANUAL", "SCHEDULE", "SENSOR"] as const).filter(t=>scene?.code!=="AWAY"||t!=="SCHEDULE").map((t) => (
                 <button
                   key={t}
                   className={trigger.type === t ? "active" : ""}
@@ -371,6 +387,7 @@ function SceneEditor({ scene, rooms, devices, types, onClose }: { scene: Scene |
             )}
             {trigger.type === "SENSOR" && (
               <div className="row">
+                {scene?.code==="AWAY" ? <span>全屋连续无人</span> : <>
                 <select value={trigger.roomId ?? ""} onChange={(e) => setTrigger({ ...trigger, roomId: e.target.value })} style={{ width: 90 }}>
                   {presenceRooms.map((r) => (
                     <option key={r.id} value={r.id}>
@@ -382,14 +399,15 @@ function SceneEditor({ scene, rooms, devices, types, onClose }: { scene: Scene |
                   <option value="NO_PRESENCE">持续无人</option>
                   <option value="PRESENCE">检测到有人</option>
                 </select>
+                </>}
                 {trigger.condition !== "PRESENCE" && (
                   <>
-                    <input type="number" min={0} max={720} value={trigger.minutes ?? 0} onChange={(e) => setTrigger({ ...trigger, minutes: Number(e.target.value) })} style={{ width: 70 }} /> 分钟
+                    <input type="number" min={scene?.code==="AWAY"?1:0} max={720} value={trigger.minutes ?? 0} onChange={(e) => setTrigger({ ...trigger, minutes: Number(e.target.value) })} style={{ width: 70 }} /> 分钟
                   </>
                 )}
               </div>
             )}
-            <p className="hint">手动执行任何时候都可以；启用状态下定时 / 传感器条件满足时由后端自动执行。</p>
+            {scene?.code==="AWAY" && trigger.type==="SENSOR" && <p className="hint">所有房间都要有在线的人体传感器。有人活动或信号中断后重新计时。</p>}
           </div>
 
           <div className="section-head">

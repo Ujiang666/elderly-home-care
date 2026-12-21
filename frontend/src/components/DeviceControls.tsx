@@ -1,3 +1,4 @@
+import { setTakeover } from "../bridge/persistence";
 import DeviceHistory from "./DeviceHistory";
 import { useHouseStore } from "../bridge/useHouseStore";
 // 设备控制区：按后端能力定义（capabilities_json）自动生成控件。
@@ -52,6 +53,7 @@ function CapSlider(p: { cap: CapabilitySpec; value: number; disabled: boolean; o
 }
 
 interface Props {
+  hideHistory?: boolean;
   deviceId?: string | null;
   type?: FurnitureType;
   device?: Device;
@@ -60,7 +62,13 @@ interface Props {
 }
 
 export default function DeviceControls(p: Props) {
-  const sample = useHouseStore(s => s.samples.find(row => row.roomId === p.device?.roomId));
+  const room = p.device?.typeId === "AC" ? p.device.roomId : undefined;
+  const climate = useHouseStore(s => room ? s.climate[room] : undefined);
+  const [resuming,setResuming] = useState(false);
+  const left = climate?.manualOverrideUntil
+    ? Math.max(1,Math.ceil((Date.parse(climate.manualOverrideUntil)-Date.parse(climate.evaluatedAt))/60000))
+    : null;
+  const sample = useHouseStore(s => s.samples.find(row => row.roomId === p.device?.roomId && (!row.sensorId || row.sensorId===p.deviceId)));
   const reading = (key: string) => {
     if (p.device?.typeId === "SENSOR" && (key === "temperature" || key === "humidity")) return sample?.[key] ?? p.device.state[key];
     return p.device?.state[key];
@@ -70,7 +78,7 @@ export default function DeviceControls(p: Props) {
   const readonlyCaps = caps.filter((c) => !c.writable);
   const cmd = p.command && p.command.deviceId === p.deviceId ? p.command : null;
   const busy = !!cmd && (cmd.status === "PENDING" || cmd.status === "DISPATCHED");
-  const canControl = !!p.device && p.device.online && !busy;
+  const canControl = !!p.device && p.device.online && !busy && !resuming;
   const send = (key: string, v: string | number | boolean) => p.deviceId && p.onCommand(p.deviceId, key, v);
 
   if (!p.deviceId) {
@@ -94,6 +102,18 @@ export default function DeviceControls(p: Props) {
         <b>{p.device?.updatedAt ? new Date(p.device.updatedAt).toLocaleTimeString("zh-CN", { hour12: false }) : "—"}</b>
       </div>
 
+      {room && climate?.manualOverride && (
+        <div className="takeover">
+          <span className="manual">手动控制{left ? " · 剩余约 "+left+" 分钟" : ""}</span>
+          <button type="button" className="primary" disabled={busy || resuming}
+            data-testid={"ac-resume-"+room}
+            onClick={async()=>{
+              setResuming(true);
+              try { await setTakeover(room,false); }
+              finally { setResuming(false); }
+            }}>{resuming ? "恢复中…" : "恢复自动控制"}</button>
+        </div>
+      )}
       {cmd && (
         <div className={`cmd-status s-${cmd.status.toLowerCase()}`}>
           <b>{STATUS_TEXT[cmd.status]}</b>
@@ -141,7 +161,7 @@ export default function DeviceControls(p: Props) {
           </span>
         </div>
       ))}
-      {p.device && caps.length > 0 && <DeviceHistory key={p.device.deviceId} device={p.device} caps={caps} />}
+      {!p.hideHistory && p.device && caps.length > 0 && <DeviceHistory key={p.device.deviceId} device={p.device} caps={caps} />}
     </div>
   );
 }
