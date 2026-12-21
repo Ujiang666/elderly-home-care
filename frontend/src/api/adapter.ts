@@ -18,6 +18,8 @@ export interface BackendFurnitureType {
   code: string;
   name: string;
   category: string;
+  modelHeight?: number;
+  elevation?: number;
   defaultWidth: number;
   defaultHeight: number;
   deviceType?: string | null;
@@ -35,6 +37,8 @@ export interface BackendFurniture {
   y: number;
   width: number;
   height: number;
+  modelHeight?: number;
+  elevation?: number;
   rotation: number;
   deviceId?: number | null;
 }
@@ -135,6 +139,8 @@ export function toFurnitureTypes(types: BackendFurnitureType[], deviceTypes: Bac
     category: categoryOf(t.deviceType, t.category),
     backendCategory: t.category,
     defaultSize: { w: t.defaultWidth, h: t.defaultHeight },
+    modelHeight: t.modelHeight,
+    elevation: t.elevation,
     deviceType: t.deviceType ?? undefined,
     capabilities: t.deviceType ? caps.get(t.deviceType) ?? [] : [],
   }));
@@ -219,6 +225,8 @@ export function toLayout(rooms: BackendRoom[], furnitureByRoom: Map<number, Back
         y: room.y + f.y + f.height / 2,
         w: f.width,
         h: f.height,
+        modelHeight: f.modelHeight,
+        elevation: f.elevation,
         rotation: ((Math.round(f.rotation) % 360) + 360) % 360,
         deviceId: f.deviceId != null ? String(f.deviceId) : undefined,
         name: f.name,
@@ -425,6 +433,8 @@ export function toBackendFurniture(f: FurnitureItem, room: Room, backendRoomId: 
     roomId: backendRoomId,
     type: f.typeId,
     name: (f.name ?? f.typeId).slice(0, 100) || f.typeId,
+    modelHeight: f.modelHeight,
+    elevation: f.elevation,
     x: clampInt(f.x - room.x - width / 2, room.w - width),
     y: clampInt(f.y - room.y - height / 2, room.h - height),
     width,

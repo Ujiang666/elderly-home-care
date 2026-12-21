@@ -156,7 +156,7 @@ export const api = {
     auth = null;
   },
 
-  async registerTemplate(body: {code:string; name:string; category:string; defaultWidth:number; defaultHeight:number; deviceType?:string; capabilities?:Record<string, unknown>}) {
+  async registerTemplate(body: {code:string; name:string; category:string; defaultWidth:number; defaultHeight:number; modelHeight:number; elevation:number; deviceType?:string; capabilities?:Record<string, unknown>}) {
     const row = await request<BackendFurnitureType>("POST", "/furniture-types", body);
     return toFurnitureTypes([row], body.deviceType ? [{code:body.deviceType, capabilitiesJson:JSON.stringify(body.capabilities)}] : [])[0];
   },
@@ -232,7 +232,8 @@ export const api = {
       const sameLink = (old?.deviceId ?? null) === (body.deviceId ?? null);
       if (old && old.roomId === body.roomId && sameLink) {
         keep.add(f.id);
-        if (old.x !== body.x || old.y !== body.y || old.width !== body.width || old.height !== body.height || old.rotation !== body.rotation || old.name !== body.name)
+        if (old.x !== body.x || old.y !== body.y || old.width !== body.width || old.height !== body.height || old.rotation !== body.rotation || old.name !== body.name ||
+            old.modelHeight !== body.modelHeight || old.elevation !== body.elevation)
           toUpdate.push({ id: f.id, body });
       } else {
         // 新物品，或换了房间 / 改了关联设备（后端 PUT 不支持改 roomId 和 deviceId → 删旧建新）

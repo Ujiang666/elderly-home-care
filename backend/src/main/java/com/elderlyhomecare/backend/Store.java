@@ -17,7 +17,7 @@ public interface Store {
     @Select("SELECT * FROM device_types ORDER BY code") List<Map<String,Object>> deviceTypes();
     @Select("SELECT * FROM furniture_types ORDER BY category,code") List<Map<String,Object>> furnitureTypes();
     @Select("SELECT * FROM furniture_types WHERE code=#{code}") Map<String,Object> furnitureType(String code);
-    @Insert("INSERT INTO furniture_types(code,name,category,default_width,default_height,device_type) VALUES(#{code},#{name},#{category},#{defaultWidth},#{defaultHeight},#{deviceType})") void addFurnitureType(Map<String,Object> row);
+    @Insert("INSERT INTO furniture_types(code,name,category,default_width,default_height,device_type,model_height,elevation) VALUES(#{code},#{name},#{category},#{defaultWidth},#{defaultHeight},#{deviceType},#{modelHeight},#{elevation})") void addFurnitureType(Map<String,Object> row);
     @Select("SELECT * FROM device_types WHERE code=#{code}") Map<String,Object> deviceType(String code);
     @Update("UPDATE device_types SET capabilities_json=#{caps} WHERE code=#{code}") void updateCaps(@Param("code") String code,@Param("caps") String caps);
     @Insert("INSERT INTO device_types(code,capabilities_json) VALUES(#{code},#{capabilitiesJson})") void addDeviceType(Map<String,Object> row);
@@ -29,9 +29,9 @@ public interface Store {
     @Select("SELECT * FROM furniture WHERE room_id=#{roomId} ORDER BY id") List<Map<String,Object>> furniture(long roomId);
     @Select("SELECT * FROM furniture WHERE id=#{id}") Map<String,Object> item(long id);
     @Select("SELECT COUNT(*) FROM furniture WHERE device_id=#{deviceId}") int deviceLinks(long deviceId);
-    @Insert("INSERT INTO furniture(room_id,type,name,x,y,width,height,rotation,device_id) VALUES(#{roomId},#{type},#{name},#{x},#{y},#{width},#{height},#{rotation},#{deviceId})")
+    @Insert("INSERT INTO furniture(room_id,type,name,x,y,width,height,rotation,device_id,model_height,elevation) VALUES(#{roomId},#{type},#{name},#{x},#{y},#{width},#{height},#{rotation},#{deviceId},#{modelHeight},#{elevation})")
     @Options(useGeneratedKeys=true,keyProperty="id") void addItem(Map<String,Object> row);
-    @Update("UPDATE furniture SET name=#{name},x=#{x},y=#{y},width=#{width},height=#{height},rotation=#{rotation} WHERE id=#{id}") int updateItem(Map<String,Object> row);
+    @Update("UPDATE furniture SET name=#{name},x=#{x},y=#{y},width=#{width},height=#{height},rotation=#{rotation},model_height=#{modelHeight},elevation=#{elevation} WHERE id=#{id}") int updateItem(Map<String,Object> row);
     @Select("SELECT id FROM rooms WHERE id=#{id} FOR UPDATE") Long lockRoom(long id);
     @Select("SELECT COUNT(*) FROM furniture WHERE room_id=#{id}") int roomFurnitureCount(long id);
     @Select("SELECT COUNT(*) FROM samples WHERE room_id=#{id}") int roomSampleCount(long id);

@@ -63,6 +63,7 @@ export function nearestWall(x: number, y: number, walls: DesignObject[], maxDist
 
 export function furnitureToObject(f: FurnitureItem, t: FurnitureType | undefined, zIndex: number): DesignObject {
   const p = presetFor(t);
+  const tableLamp = p.subType === "light" && /床头|台灯|落地/.test(f.name ?? "");
   return {
     id: f.id,
     type: t?.deviceType ? "device" : "furniture",
@@ -74,8 +75,8 @@ export function furnitureToObject(f: FurnitureItem, t: FurnitureType | undefined
     y: f.y,
     width: f.w,
     height: f.h,
-    depth: p.depth,
-    elevation: p.elevation,
+    depth: f.modelHeight ?? t?.modelHeight ?? (tableLamp ? 60 : p.depth),
+    elevation: f.elevation ?? t?.elevation ?? (tableLamp ? 55 : p.elevation),
     rotation: f.rotation,
     color: p.color,
     deviceId: f.deviceId ?? null,
@@ -173,6 +174,8 @@ export function objectsToLayout(objects: DesignObject[], roomVersions: Record<st
         y,
         w: Math.max(1, n(o.width, 50)),
         h: Math.max(1, n(o.height, 50)),
+        modelHeight: o.depth,
+        elevation: o.elevation,
         rotation: normAngle(Math.round(n(o.rotation) / 15) * 15),
         deviceId: o.deviceId ?? undefined,
         name: o.name,

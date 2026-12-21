@@ -45,6 +45,19 @@ public class CareService {
         if (row==null) throw new ApiException(HttpStatus.NOT_FOUND,what+"不存在");
         return row;
     }
+    private void dimensions(Map<String,Object> row, Map<String,Object> body, Map<String,Object> defaults) {
+        for (String key : List.of("modelHeight", "elevation")) {
+            boolean height = key.equals("modelHeight");
+            Object value = body.getOrDefault(key, field(defaults, height ? "MODEL_HEIGHT" : "ELEVATION"));
+            if (value == null) continue;
+            long cm = number(value, key);
+            if (cm < (height ? 1 : 0) || cm > 10000) {
+                throw new IllegalArgumentException(height ? "高度应为 1～10000 厘米" : "离地高度应为 0～10000 厘米");
+            }
+            row.put(key, cm);
+        }
+    }
+
     public long number(Object v,String field) {
         try { return Long.parseLong(String.valueOf(v)); }
         catch (Exception e) { throw new IllegalArgumentException(field+"必须是整数"); }
@@ -105,6 +118,7 @@ public class CareService {
         row.put("roomId",roomId); row.put("type",type); row.put("name",name(body.get("name"),"name"));
         row.put("x",x);row.put("y",y);row.put("width",w);row.put("height",h);
         row.put("rotation",body.containsKey("rotation")?number(body.get("rotation"),"rotation"):0);
+        dimensions(row, body, furnitureType);
         Object deviceId=body.get("deviceId");
         if (Boolean.TRUE.equals(body.get("createDevice"))) {
             Object code = field(furnitureType,"DEVICE_TYPE");
@@ -141,6 +155,7 @@ public class CareService {
         if(deviceType!=null)required(db.deviceType(String.valueOf(deviceType)),"设备类型");
         Map<String,Object> row=new HashMap<>();row.put("code",code);row.put("name",name(body.get("name"),"name"));row.put("category",name(body.get("category"),"category"));
         row.put("defaultWidth",width);row.put("defaultHeight",height);row.put("deviceType",deviceType);
+        dimensions(row, body, Map.of());
         db.addFurnitureType(row);return output(required(db.furnitureType(code),"家具类型"));
     }
     public Map<String,Object> updateItem(long id,Map<String,Object> body) {
@@ -153,6 +168,7 @@ public class CareService {
         Map<String,Object> row=new HashMap<>(); row.put("id",id); row.put("name",name(body.getOrDefault("name",field(old,"NAME")),"name"));
         row.put("x",x);row.put("y",y);row.put("width",w);row.put("height",h);
         row.put("rotation",number(body.getOrDefault("rotation",field(old,"ROTATION")),"rotation"));
+        dimensions(row, body, old);
         db.updateItem(row);return required(db.item(id),"家具");
     }
     @Transactional

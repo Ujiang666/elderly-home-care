@@ -25,6 +25,8 @@ export interface CapabilitySpec {
 }
 
 export interface FurnitureType {
+  modelHeight?: number;
+  elevation?: number;
   /** 类型代码，与后端 furniture_types.code 一致：BED / AC / LIGHT … */
   typeId: string;
   name: string;
@@ -58,6 +60,8 @@ export interface Wall {
 }
 
 export interface FurnitureItem {
+  modelHeight?: number;
+  elevation?: number;
   id: string;
   typeId: string;
   roomId: string;

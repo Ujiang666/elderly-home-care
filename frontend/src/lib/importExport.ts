@@ -7,7 +7,7 @@
 import { rotatedBounds } from "../api/adapter";
 import type { Device, FurnitureItem, FurnitureType, Layout, Room } from "../types";
 
-export const EXPORT_HEADERS = ["roomId", "roomName", "type", "name", "x", "y", "width", "height", "rotation", "deviceId"] as const;
+export const EXPORT_HEADERS = ["roomId", "roomName", "type", "name", "x", "y", "width", "height", "rotation", "deviceId", "modelHeight", "elevation"] as const;
 
 class UnknownType extends Error {
   constructor(readonly code: string) { super(`家具类型 ${code} 未注册`); }
@@ -81,6 +81,8 @@ export function toExportRow(f: FurnitureItem, room: Room | undefined) {
     y: Math.round(f.y - f.h / 2 - oy),
     width: Math.round(f.w),
     height: Math.round(f.h),
+    modelHeight: f.modelHeight ?? "",
+    elevation: f.elevation ?? "",
     rotation: Math.round(f.rotation),
     deviceId: f.deviceId ?? "",
   };
@@ -109,6 +111,13 @@ interface Ctx {
 }
 
 const INT = /^-?\d+$/;
+
+function optionalDimension(value: unknown, label: string, min: number) {
+  if (value == null || String(value).trim() === "") return undefined;
+  const cm = toInt(value, label, { min });
+  if (cm > 10000) throw new Error(label + "不能超过 10000 厘米");
+  return cm;
+}
 
 function toInt(v: unknown, field: string, opts: { min?: number; optional?: boolean; fallback?: number } = {}): number {
   const s = v == null ? "" : String(v).trim();
@@ -164,6 +173,8 @@ function rowToItem(raw: Record<string, unknown>, ctx: Ctx, linked: Set<string>):
     y: room.y + y + height / 2,
     w: width,
     h: height,
+    modelHeight: optionalDimension(pick("modelHeight"), "高", 1),
+    elevation: optionalDimension(pick("elevation"), "离地高度", 0),
     rotation: ((rotation % 360) + 360) % 360,
     name,
   };

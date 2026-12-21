@@ -58,6 +58,7 @@ export default function TypeDialog(p: {code:string; onClose:()=>void; onCreated:
         setBusy(true);
         const type = await api.registerTemplate({code,name, category: device ? "设备" : "家具",
           defaultWidth:Number(text("width")),defaultHeight:Number(text("height")),
+          modelHeight: Number(text("modelHeight")), elevation: Number(text("elevation")),
           ...(device ? {deviceType:code,capabilities} : {})});
         p.onCreated(type);
       } catch (e) { setError(e instanceof Error ? e.message : "新增失败"); }
@@ -68,7 +69,12 @@ export default function TypeDialog(p: {code:string; onClose:()=>void; onCreated:
       </select></label>
       <label>类型名称<input name="name" required maxLength={100} placeholder={device ? "例如：风扇" : "例如：书架"} /></label>
       <label>类型代码（用于导入）<input name="code" required defaultValue={p.code} readOnly={!!p.code} pattern={device ? "[a-zA-Z0-9_]{2,30}" : "[a-zA-Z0-9_]{2,40}"} placeholder="例如：BOOKSHELF" title="至少两位英文字母、数字或下划线"/></label>
-      <div className="filters">{[["width","默认宽度"],["height","默认深度"]].map(([key,label])=><label key={key}>{label}（cm）<input name={key} required type="number" min="1" max="10000" defaultValue="50"/></label>)}</div>
+      <div className="filters" key={device ? "device" : "furniture"}>
+        <label>左右宽（cm）<input name="width" required type="number" min="1" max="10000" defaultValue="50"/></label>
+        <label>前后长（cm）<input name="height" required type="number" min="1" max="10000" defaultValue="50"/></label>
+        <label>高（cm）<input name="modelHeight" required type="number" min="1" max="10000" defaultValue={device ? 15 : 80}/></label>
+        <label>离地高度（cm）<input name="elevation" required type="number" min="0" max="10000" defaultValue={device ? 150 : 0}/></label>
+      </div>
       {device && <><strong>设备能力</strong>{fields.map(row=><fieldset key={row.id}>
         <div className="filters">
           <label>能力名称<input required value={row.label} placeholder="例如：风速" onChange={e=>patch(row.id,{label:e.target.value})}/></label>

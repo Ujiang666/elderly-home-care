@@ -34,8 +34,8 @@ const FALLBACK_DEVICE: ModelPreset = { subType: "device", depth: 15, color: "#A5
 
 export function presetFor(t?: FurnitureType): ModelPreset {
   if (!t) return FALLBACK_FURNITURE;
-  if (t.deviceType) return BY_DEVICE[t.deviceType] ?? FALLBACK_DEVICE;
-  return BY_TYPE[t.typeId] ?? FALLBACK_FURNITURE;
+  const base = t.deviceType ? BY_DEVICE[t.deviceType] ?? FALLBACK_DEVICE : BY_TYPE[t.typeId] ?? FALLBACK_FURNITURE;
+  return { ...base, depth: t.modelHeight ?? base.depth, elevation: t.elevation ?? base.elevation };
 }
 
 /** 门窗目录（Home3D 原有的门窗图元，保存在 layout_json 的 doors / windows 里） */

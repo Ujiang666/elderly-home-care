@@ -10,17 +10,30 @@ import org.springframework.stereotype.Component;
 public class SeedData implements CommandLineRunner {
     private final CareService service;
     private final Store db;
+    private final org.springframework.jdbc.core.JdbcTemplate jdbc;
+
+    private void ensureDimensions(String table) {
+        var columns = jdbc.queryForRowSet("SELECT * FROM " + table + " WHERE 1=0").getMetaData().getColumnNames();
+        for (String column : List.of("model_height", "elevation")) {
+            if (Arrays.stream(columns).noneMatch(column::equalsIgnoreCase)) {
+                jdbc.execute("ALTER TABLE " + table + " ADD COLUMN " + column + " INT NULL");
+            }
+        }
+    }
     private final PasswordEncoder passwordEncoder;
     private final String elderPassword,childPassword,simulatorPassword;
-    public SeedData(Store db,CareService service,PasswordEncoder passwordEncoder,
+    public SeedData(org.springframework.jdbc.core.JdbcTemplate jdbc,Store db,CareService service,PasswordEncoder passwordEncoder,
         @Value("${app.auth.elder-password}") String elderPassword,
         @Value("${app.auth.child-password}") String childPassword,
         @Value("${app.auth.simulator-password}") String simulatorPassword){
+        this.jdbc = jdbc;
         this.service=service;this.db=db;this.passwordEncoder=passwordEncoder;
         this.elderPassword=elderPassword;this.childPassword=childPassword;this.simulatorPassword=simulatorPassword;
     }
     @org.springframework.transaction.annotation.Transactional
     @Override public void run(String... args){
+        ensureDimensions("furniture_types");
+        ensureDimensions("furniture");
         for(String requestId:db.commandsWithoutOrder())db.addCommandOrder(requestId);
         long familyId=family();
         user("elder","老人","ELDER",familyId,elderPassword);

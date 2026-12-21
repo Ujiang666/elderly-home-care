@@ -110,6 +110,9 @@ export default function PropertiesPanel() {
   const device = selectedObj.deviceId ? devices.find((d) => d.deviceId === String(selectedObj.deviceId)) : undefined;
 
   const handleNumberChange = (field, value) => {
+    if (field === 'depth' || field === 'elevation') {
+      value = Math.min(10000, Math.max(field === 'depth' ? 1 : 0, Math.round(Number(value))));
+    }
     updateObjectWithHistory(selectedObj.id, {
       [field]: Number.isFinite(Number(value)) ? Number(value) : 0,
     });
@@ -205,11 +208,11 @@ export default function PropertiesPanel() {
           <Section icon={Maximize2} title="尺寸（cm）">
             <div className="prop-grid-3">
               <div>
-                <label className="prop-sub-label">宽</label>
+                <label className="prop-sub-label">左右宽</label>
                 <input type="number" className="prop-input" value={Math.round(selectedObj.width || 0)} onChange={(event) => handleNumberChange('width', event.target.value)} />
               </div>
               <div>
-                <label className="prop-sub-label">深</label>
+                <label className="prop-sub-label">前后长</label>
                 <input type="number" className="prop-input" value={Math.round(selectedObj.height || 0)} onChange={(event) => handleNumberChange('height', event.target.value)} />
               </div>
               <div>
@@ -218,18 +221,11 @@ export default function PropertiesPanel() {
                   type="number"
                   className="prop-input"
                   value={Math.round(selectedObj.depth || 0)}
-                  readOnly={!isOpening}
-                  title={isOpening ? '门窗高度保存在布局 JSON 里' : '家具 / 设备的 3D 高度按类型给定，不保存到后端'}
-                  onChange={(event) => isOpening && handleNumberChange('depth', event.target.value)}
+                  min="1" max="10000"
+                  onChange={(event) => handleNumberChange('depth', event.target.value)}
                 />
               </div>
             </div>
-            {isOpening && (
-              <div style={{ marginTop: 8 }}>
-                <label className="prop-sub-label">离地高度（cm）</label>
-                <input type="number" className="prop-input" value={Math.round(selectedObj.elevation || 0)} onChange={(event) => handleNumberChange('elevation', event.target.value)} />
-              </div>
-            )}
           </Section>
         )}
 
@@ -293,8 +289,8 @@ export default function PropertiesPanel() {
                     <input type="number" className="prop-input" value={Math.round(selectedObj.y || 0)} onChange={(event) => handleNumberChange('y', event.target.value)} />
                   </div>
                   <div>
-                    <label className="prop-sub-label">离地</label>
-                    <input type="number" className="prop-input" value={Math.round(selectedObj.elevation || 0)} readOnly />
+                    <label className="prop-sub-label">离地高度</label>
+                    <input type="number" min="0" max="10000" className="prop-input" value={Math.round(selectedObj.elevation ?? 0)} onChange={(event) => handleNumberChange('elevation', event.target.value)} />
                   </div>
                 </>
               )}

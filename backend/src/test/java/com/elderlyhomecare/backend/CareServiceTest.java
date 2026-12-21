@@ -18,6 +18,21 @@ class CareServiceTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired CareController controller;
 
+    @Test void modelDimensionsSurviveCreationAndPartialUpdates() {
+        service.addFurnitureType(Map.of("code","FRIDGE","name","冰箱","category","家具",
+            "defaultWidth",70,"defaultHeight",65,"modelHeight",180,"elevation",0));
+        long room = service.number(service.field(db.rooms().get(0),"ID"),"id");
+        var item = service.addItem(Map.of("type","FRIDGE","name","冰箱","roomId",room,"x",0,"y",0));
+        long id = service.number(service.field(item,"ID"),"id");
+        assertEquals(180,service.output(db.item(id)).get("modelHeight"));
+        service.updateItem(id,Map.of("modelHeight",175,"elevation",12));
+        service.updateItem(id,Map.of("x",10));
+        assertEquals(175,service.output(db.item(id)).get("modelHeight"));
+        assertEquals(12,service.output(db.item(id)).get("elevation"));
+        assertThrows(IllegalArgumentException.class,()->service.updateItem(id,Map.of("elevation",-1)));
+        assertThrows(IllegalArgumentException.class,()->service.updateItem(id,Map.of("modelHeight",0)));
+    }
+
     @Test void commandOnlyChangesStateAfterSimulatorReport() {
         assertEquals(13,db.devices().size());
         assertNotNull(db.firstFamily());

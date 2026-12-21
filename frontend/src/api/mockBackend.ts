@@ -288,7 +288,7 @@ export class MockBackend {
       if (!/^[A-Z0-9_]{2,40}$/.test(code)) throw bad("类型代码格式不正确");
       if (db.furnitureTypes.some(t => t.code === code)) throw new HttpError(409,"家具类型已存在");
       const row = {code, name:name(body.name,"name"), category:name(body.category,"category"),
-        defaultWidth:int(body.defaultWidth,"宽度"), defaultHeight:int(body.defaultHeight,"深度"), deviceType:body.deviceType ?? null};
+        defaultWidth:int(body.defaultWidth,"宽度"), defaultHeight:int(body.defaultHeight,"前后长"), modelHeight:body.modelHeight, elevation:body.elevation, deviceType:body.deviceType ?? null};
       if ([row.defaultWidth,row.defaultHeight].some(n => n < 1 || n > 10000)) throw bad("默认尺寸超出范围");
       if (body.capabilities) {
         if (db.deviceTypes[code]) throw new HttpError(409,"设备类型已存在");
@@ -434,6 +434,8 @@ export class MockBackend {
     const w = int(body.width ?? ft.defaultWidth, "width"), h = int(body.height ?? ft.defaultHeight, "height");
     if (x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > room.width || y + h > room.height) throw bad("家具坐标或尺寸超出房间画布");
     const row: Row = { id: ++this.db.seq, roomId, type, name: name(body.name, "name"), x, y, width: w, height: h, rotation: "rotation" in body ? int(body.rotation, "rotation") : 0, deviceId: null };
+    row.modelHeight = body.modelHeight ?? ft.modelHeight;
+    row.elevation = body.elevation ?? ft.elevation;
     if (body.deviceId != null) {
       const deviceId = int(body.deviceId, "deviceId");
       const d = this.device(deviceId);
@@ -461,6 +463,8 @@ export class MockBackend {
     const w = int(body.width ?? old.width, "width"), h = int(body.height ?? old.height, "height");
     if (x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > room.width || y + h > room.height) throw bad("家具坐标或尺寸超出房间画布");
     Object.assign(old, { name: name(body.name ?? old.name, "name"), x, y, width: w, height: h, rotation: int(body.rotation ?? old.rotation, "rotation") });
+    old.modelHeight = body.modelHeight ?? old.modelHeight;
+    old.elevation = body.elevation ?? old.elevation;
     return old;
   }
 

@@ -393,8 +393,10 @@ function DraggableObject({ obj, isSelected, onClick, onGrabStart, onDragStart, o
   const color = obj.color || '#94A3B8';
   // [本组修改] 离地高度（吸顶灯、挂机空调、窗台）；台灯（名称含“床头/台灯”）放在地面家具高度
   const tableLamp = obj.subType === 'light' && /床头|台灯|落地/.test(obj.name || '');
-  const elevation = tableLamp ? 55 : obj.elevation || 0;
+  const elevation = obj.elevation ?? 0;
 
+  const fixedHeight = { bed: 50, light: tableLamp ? 60 : 10, ac: 30, sensor: 12 }[obj.subType];
+  const verticalScale = fixedHeight ? depth / fixedHeight : 1;
   const getModel = () => {
     switch (obj.subType) {
       case 'sofa':
@@ -415,7 +417,7 @@ function DraggableObject({ obj, isSelected, onClick, onGrabStart, onDragStart, o
         return <Toilet3D w={width} d={height} />;
       // [本组修改] 设备模型
       case 'light':
-        return <Light3D w={width} vis={vis} tableLamp={tableLamp} mountHeight={elevation / SCALE} />;
+        return <Light3D w={width} vis={vis} tableLamp={tableLamp} mountHeight={elevation / SCALE / verticalScale} />;
       case 'curtain':
         return <Curtain3D w={width} h={depth} vis={vis} />;
       case 'ac':
@@ -536,7 +538,7 @@ function DraggableObject({ obj, isSelected, onClick, onGrabStart, onDragStart, o
         onClick(obj.id);
       }}
     >
-      {getModel()}
+      <group scale={[1, verticalScale, 1]}>{getModel()}</group>
       {isSelected && (
         <mesh position={[0, (depth / SCALE) / 2, 0]}>
           <boxGeometry args={[width / SCALE + 0.06, depth / SCALE + 0.06, height / SCALE + 0.06]} />
@@ -800,8 +802,8 @@ export default function Canvas3D({ projectDrop }) {
       if (o.type !== 'device') continue;
       const device = o.deviceId ? devices.find((d) => d.deviceId === String(o.deviceId)) : undefined;
       const vis = deviceVisual(o.deviceType, device, samples.find((x) => x.roomId === (roomOf(o)?.roomId ?? roomOf(o)?.id)));
-      const tableLamp = o.subType === 'light' && /床头|台灯|落地/.test(o.name || '');
-      const top = (tableLamp ? 55 + 60 : (o.elevation || 0) + (o.depth || 0)) / SCALE + 0.18;
+      const top = ((o.elevation ?? 0) + (o.depth ?? 0)) / SCALE + 0.18;
+
       list.push({ id: `dev-${o.id}`, kind: 'device', pos: [(o.x || 0) / SCALE, top, (o.y || 0) / SCALE], text: `${o.name}：${vis.label}`, tone: TONE_STYLE[vis.tone], deviceId: o.deviceId || '' });
     }
     return list;
