@@ -37,12 +37,17 @@ export const config = {
   // 发现失败时的静态映射（种子数据：传感器 3→主卧(1)，4→客厅(2)；空调 1→主卧，2→客厅）
   sensors: pairs(pick("SIM_SENSORS", "sensors", "3:1,4:2")),
   acs: pairs(pick("SIM_ACS", "acs", "1:1,2:2")),
+  // 第 14 周：人体存在传感器、燃气报警器的静态映射（发现失败时用）；默认空 = 以后端设备为准，没有就本地虚拟
+  presence: pairs(pick("SIM_PRESENCE", "presence", "")),
+  gas: pairs(pick("SIM_GAS", "gas", "")),
 
   pollMs: num("SIM_POLL_MS", "poll-ms", 800),
   execMs: num("SIM_EXEC_MS", "exec-ms", 300),
   slowMs: num("SIM_SLOW_MS", "slow-ms", 3000),
   sampleMs: num("SIM_SAMPLE_MS", "sample-ms", 5000),
-  envMs: num("SIM_ENV_MS", "env-ms", 30000),
+  envMs: num("SIM_ENV_MS", "env-ms", 10000),
+  // 人体存在上报间隔：默认 2 s（×30 时约每模拟分钟一次），保证“2 分钟无活动关小夜灯”能被后端看到
+  activityMs: num("SIM_ACTIVITY_MS", "activity-ms", 2000),
   // 环境时钟与室温变化的加速倍数：30 表示现实 1 秒 = 模拟 30 秒（一天约 48 分钟），便于课堂演示
   timeScale: num("SIM_TIME_SCALE", "time-scale", 30),
   // 季节：AUTO 按当前月份；也可固定为 SPRING/SUMMER/AUTUMN/WINTER，保证每次演示条件一致

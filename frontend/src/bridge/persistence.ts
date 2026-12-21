@@ -5,12 +5,12 @@
 //             └─ designAdapter（图元 ⇄ 整屋布局）
 //                  └─ api.saveHouse()/loadHouse()      ← api/client.ts（整屋布局 ⇄ 按房间的后端接口）
 import { isServerId, validateLayout } from "../api/adapter";
-import { api, ApiError, ConflictError } from "../api/client";
+import { api, ApiError, ConflictError, isMissingApi } from "../api/client";
 import { setPersistenceAdapter, useDesignStore } from "../home3d/store/useDesignStore";
 import { useUIStore } from "../home3d/store/useUIStore";
 import { filterItems } from "../components/ItemList";
 import { exportCsv, exportJson } from "../lib/importExport";
-import type { FurnitureItem, Role, Session } from "../types";
+import type { ClimateStatus, FurnitureItem, Role, Session } from "../types";
 import { furnitureToObject, layoutToObjects, objectsToLayout, roomsOf, type DesignObject } from "./designAdapter";
 import { notify, useHouseStore } from "./useHouseStore";
 
@@ -112,7 +112,100 @@ export async function enterSession(s: Session) {
   useUIStore.getState().setReadOnly(s.role === "elder");
   useUIStore.getState().cancelActiveTool();
   await loadHouse();
+  void loadCareConfig();
   return s;
+}
+
+// ---------------- 第 14 周：场景、温控、提醒 ----------------
+const MISSING_TEXT: Record<string, string> = {
+  scenes: "后端还没有场景接口（/api/scenes），等 feature/week14-backend 合并后可用",
+  settings: "后端还没有阈值接口（/api/care-settings），先显示默认值",
+  alerts: "后端还没有提醒接口（/api/alerts），等 feature/week14-backend 合并后可用",
+  environment: "后端还没有返回室外环境",
+};
+
+/** 记录某功能“后端尚未提供”，或在接口恢复后清除提示 */
+function markMissing(key: string, missing: boolean) {
+  const hs = useHouseStore.getState();
+  if (!!hs.missing[key] === missing) return;
+  const next = { ...hs.missing };
+  if (missing) next[key] = MISSING_TEXT[key] ?? "后端尚未提供该接口";
+  else delete next[key];
+  hs.set({ missing: next });
+}
+
+/** 场景列表与阈值：登录后读一次，编辑后重读 */
+export async function loadCareConfig() {
+  const hs = useHouseStore.getState();
+  const [scenes, settings] = await Promise.allSettled([api.listScenes(), api.careSettings()]);
+  if (scenes.status === "fulfilled") {
+    hs.set({ scenes: scenes.value });
+    markMissing("scenes", false);
+  } else if (isMissingApi(scenes.reason)) markMissing("scenes", true);
+  if (settings.status === "fulfilled") {
+    hs.set({ careSettings: settings.value });
+    markMissing("settings", false);
+  } else if (isMissingApi(settings.reason)) markMissing("settings", true);
+}
+
+/** 温控决策、室外环境、提醒：随设备状态一起每 3 秒刷新 */
+async function pollCare(roomIds: string[]) {
+  const hs = useHouseStore.getState();
+  const sensorRooms = roomIds.filter((id) => hs.devices.some((d) => d.typeId === "SENSOR" && d.roomId === id));
+  const [climate, env, alerts] = await Promise.allSettled([
+    Promise.allSettled(sensorRooms.map((id) => api.climate(id))),
+    api.environment(),
+    api.alerts("all"),
+  ]);
+  const patch: Partial<ReturnType<typeof useHouseStore.getState>> = {};
+  if (climate.status === "fulfilled") {
+    const map: Record<string, ClimateStatus> = {};
+    for (const r of climate.value) if (r.status === "fulfilled") map[r.value.roomId] = r.value;
+    patch.climate = map;
+  }
+  if (env.status === "fulfilled") patch.environment = env.value;
+  if (alerts.status === "fulfilled") {
+    patch.alerts = alerts.value;
+    markMissing("alerts", false);
+  } else if (isMissingApi(alerts.reason)) markMissing("alerts", true);
+  useHouseStore.getState().set(patch);
+}
+
+/** 一键执行场景：进度写进 store，三处（快捷栏、场景页、设备）都读同一份 */
+export async function runScene(sceneId: string) {
+  const hs = useHouseStore.getState();
+  if (hs.sceneBusy) return;
+  const scene = hs.scenes.find((s) => s.id === sceneId);
+  hs.set({ sceneBusy: sceneId, rightTab: "scene" });
+  try {
+    const exe = await api.executeScene(sceneId, (e) => useHouseStore.getState().set({ sceneRun: e }));
+    useHouseStore.getState().set({ sceneRun: exe });
+    if (exe.status === "SUCCESS") notify(`「${exe.sceneName}」执行完成`);
+    else if (exe.status === "RUNNING") notify(`「${exe.sceneName}」仍在执行（含延时动作），稍后可在场景页查看结果`);
+    else notify(`「${exe.sceneName}」${exe.status === "PARTIAL" ? "部分设备未成功" : "执行失败"}，详见场景页`, "error");
+  } catch (e) {
+    notify(`「${scene?.name ?? sceneId}」${isMissingApi(e) ? "暂不能执行：后端还没有场景接口" : `执行失败：${errText(e)}`}`, "error");
+  } finally {
+    useHouseStore.getState().set({ sceneBusy: null });
+    try {
+      useHouseStore.getState().set({ devices: await api.listDevices() });
+    } catch {
+      /* 下次轮询再刷新 */
+    }
+  }
+}
+
+/** 手动接管 / 恢复自动控制，完成后立刻刷新该房间决策 */
+export async function setTakeover(roomId: string, on: boolean, minutes?: number) {
+  try {
+    await api.setManualOverride(roomId, on, minutes);
+    const c = await api.climate(roomId);
+    const hs = useHouseStore.getState();
+    hs.set({ climate: { ...hs.climate, [roomId]: c } });
+    notify(on ? "已切换为手动控制，自动调节暂停" : "已恢复自动控制，按最新读数重新判断");
+  } catch (e) {
+    notify(errText(e, "操作失败"), "error");
+  }
 }
 
 /** 定时刷新设备实际状态与两处温湿度：2D、3D、控制面板读同一份服务端状态 */
@@ -129,6 +222,7 @@ export function startPolling(): () => void {
       const [devices, samples] = await Promise.all([api.listDevices(), api.latestSamples(roomIds)]);
       if (stop) return;
       hs.set({ devices, samples, lastRefresh: new Date().toISOString(), pollError: null });
+      await pollCare(roomIds);
     } catch (e) {
       if (!stop) hs.set({ pollError: e instanceof ApiError && e.status === 0 ? "与后端的连接已断开，显示的是最后一次读取的状态" : errText(e, "刷新状态失败") });
     }
