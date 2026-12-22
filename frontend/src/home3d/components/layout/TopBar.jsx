@@ -1,3 +1,4 @@
+import FamilyManager, { InviteElder } from "../../../components/FamilyManager";
 import React from 'react';
 import { useUIStore } from '../../store/useUIStore';
 import { useDesignStore } from '../../store/useDesignStore';
@@ -38,6 +39,7 @@ export default function TopBar() {
   const session = useHouseStore((s) => s.session);
   const dirty = useHouseStore((s) => s.dirty);
   const saving = useHouseStore((s) => s.saving);
+  const preparing = useHouseStore(s=>s.preparing);
   const elder = session?.role === 'elder';
 
   const canUndo = past.length > 0 && !elder;
@@ -72,6 +74,8 @@ export default function TopBar() {
 
         <div style={{ width: '1px', height: '20px', background: 'var(--border-color)' }} />
 
+        {elder && !api.isMock() && <FamilyManager/>}
+        {!elder && preparing && <InviteElder/>}
         <span style={{whiteSpace:"nowrap", fontSize:"0.8rem"}}><UserRound size={14} style={{display:"inline"}} /> 当前登录：{session?.username ?? "未登录"}</span>
         <button className="btn btn-primary" style={{ borderRadius: "var(--radius-full)", gap: 6, fontSize: '0.76rem', fontWeight: 600 }} onClick={logout} disabled={saving} title="退出登录">
           退出
@@ -100,10 +104,10 @@ export default function TopBar() {
             {dirty ? <Badge tone="warn">有未保存修改</Badge> : <Badge tone="ok">已保存</Badge>}
           </>
         )}
-        {api.isMock() ? <Badge tone="info">本地模拟数据</Badge> : <Badge tone="ok">已连接后端</Badge>}
+        {api.isMock() ? <Badge tone="info">本地模拟数据</Badge> : <Badge tone="ok">联网模式</Badge>}
         <div style={{ width: '1px', height: '20px', background: 'var(--border-color)', margin: '0 4px' }} />
 
-        <button className="btn-icon tooltip-container" data-tooltip="从后端刷新" onClick={() => void reloadHouse()} disabled={saving}>
+        <button className="btn-icon tooltip-container" data-tooltip="刷新数据" onClick={() => void reloadHouse()} disabled={saving}>
           <RefreshCw size={15} />
         </button>
         {!elder && (

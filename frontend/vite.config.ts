@@ -10,9 +10,19 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
+      ...Object.fromEntries(Array.from({length:8},(_,index)=>{
+        const prefix="/homes/"+(index+1);
+        return [prefix+"/api",{
+          target:"http://127.0.0.1:"+(18881+index),
+          changeOrigin:true, ws:true,
+          rewrite:(path:string)=>path.slice(prefix.length),
+          cookiePathRewrite:prefix+"/api"
+        }];
+      })),
       "/api": {
         target: "http://127.0.0.1:8080",
         changeOrigin: true,
+        ws: true,
       },
     },
   },

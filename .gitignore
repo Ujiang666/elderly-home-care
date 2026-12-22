@@ -24,3 +24,7 @@
 *.log
 backend/data/
 backend/.m2repo/
+
+/backend/households/
+
+/.run/

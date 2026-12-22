@@ -9,7 +9,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.jdbc.core.JdbcTemplate;
 
-@SpringBootTest(properties="spring.datasource.url=jdbc:h2:mem:care_tests;DB_CLOSE_DELAY=-1;MODE=MySQL")
+@SpringBootTest(properties={"app.compact-fixture=true","spring.datasource.url=jdbc:h2:mem:care_tests;DB_CLOSE_DELAY=-1;MODE=MySQL"})
 @Transactional
 class CareServiceTest {
     @Autowired Store db;
@@ -18,8 +18,23 @@ class CareServiceTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired CareController controller;
 
+    @Test void modelDimensionsSurviveCreationAndPartialUpdates() {
+        service.addFurnitureType(Map.of("code","FRIDGE","name","冰箱","category","家具",
+            "defaultWidth",70,"defaultHeight",65,"modelHeight",180,"elevation",0));
+        long room = service.number(service.field(db.rooms().get(0),"ID"),"id");
+        var item = service.addItem(Map.of("type","FRIDGE","name","冰箱","roomId",room,"x",0,"y",0));
+        long id = service.number(service.field(item,"ID"),"id");
+        assertEquals(180,service.output(db.item(id)).get("modelHeight"));
+        service.updateItem(id,Map.of("modelHeight",175,"elevation",12));
+        service.updateItem(id,Map.of("x",10));
+        assertEquals(175,service.output(db.item(id)).get("modelHeight"));
+        assertEquals(12,service.output(db.item(id)).get("elevation"));
+        assertThrows(IllegalArgumentException.class,()->service.updateItem(id,Map.of("elevation",-1)));
+        assertThrows(IllegalArgumentException.class,()->service.updateItem(id,Map.of("modelHeight",0)));
+    }
+
     @Test void commandOnlyChangesStateAfterSimulatorReport() {
-        assertEquals(13,db.devices().size());
+        assertEquals(16,db.devices().size());
         assertNotNull(db.firstFamily());
         assertEquals(3,db.users().size());
         assertFalse(String.valueOf(service.field(db.user("elder"),"PASSWORD_HASH")).contains("elder-demo"));
@@ -63,11 +78,12 @@ class CareServiceTest {
     }
 
     @Test void newAirConditionerHasIndependentStateAndFurnitureLink() {
+        int originalCount = db.devices().size();
         var existing = db.devices().stream().filter(d -> "AC".equals(service.field(d,"TYPE"))).findFirst().orElseThrow();
         long room = service.number(service.field(existing,"ROOM_ID"),"roomId");
         var item = service.addItem(Map.of("type","AC","name","第二台空调","roomId",room,"x",10,"y",20,"createDevice",true));
         long id = service.number(service.field(item,"DEVICE_ID"),"deviceId");
-        assertEquals(14, db.devices().size());
+        assertEquals(originalCount + 1, db.devices().size());
         assertEquals(1, db.deviceLinks(id));
         String request = String.valueOf(service.field(service.submit(id,Map.of("capability","power","value",true)),"REQUEST_ID"));
         service.claim(request);

@@ -6,7 +6,9 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "stub": "node tools/contract-stub.mjs",
+    "test": "node tools/care-rules.test.mjs"
   },
   "dependencies": {
     "@react-three/drei": "^10.7.9",

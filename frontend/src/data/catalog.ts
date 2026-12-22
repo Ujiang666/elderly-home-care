@@ -33,6 +33,10 @@ export const CAPABILITY_LABELS: Record<string, string> = {
   position: "开合度",
   temperature: "温度",
   humidity: "湿度",
+  presence: "有人",
+  activityLevel: "活动等级",
+  alarm: "燃气报警",
+  selfTest: "自检",
 };
 
 export const ENUM_LABELS: Record<string, string> = {
@@ -65,6 +69,7 @@ const SKETCH_BY_TYPE: Record<string, string> = {
     '<rect x="6" y="22" width="52" height="24" rx="5"/><path d="M6 30h52"/><rect x="2" y="24" width="8" height="22" rx="3"/><rect x="54" y="24" width="8" height="22" rx="3"/><path d="M24 30v16M40 30v16"/>',
   ),
   TABLE: svg('<rect x="10" y="18" width="44" height="28" rx="3"/><circle cx="20" cy="12" r="4"/><circle cx="44" cy="12" r="4"/><circle cx="20" cy="52" r="4"/><circle cx="44" cy="52" r="4"/>'),
+  TOILET: svg('<rect x="12" y="5" width="40" height="14" rx="4"/><ellipse cx="32" cy="39" rx="17" ry="20"/><ellipse cx="32" cy="39" rx="11" ry="14"/><path d="M29 12h6"/>'),
   WARDROBE: svg('<rect x="10" y="8" width="44" height="48" rx="2"/><path d="M32 8v48"/><path d="M27 30v6M37 30v6"/><path d="M14 56v4M50 56v4"/>'),
   AC: svg(
     '<rect x="6" y="14" width="52" height="20" rx="5"/><path d="M12 28h40"/><path d="M20 42c0 4-3 4-3 8M32 42c0 4-3 4-3 8M44 42c0 4-3 4-3 8"/>',
@@ -74,6 +79,8 @@ const SKETCH_BY_TYPE: Record<string, string> = {
   ),
   CURTAIN: svg('<path d="M6 10h52"/><path d="M10 10c4 10-4 20 0 30s-2 10 0 14"/><path d="M22 10c4 10-4 20 0 30s-2 10 0 14"/><path d="M54 10c-4 10 4 20 0 30s2 10 0 14"/><path d="M42 10c-4 10 4 20 0 30s2 10 0 14"/>'),
   SENSOR: svg('<rect x="14" y="10" width="36" height="44" rx="6"/><path d="M28 20v16"/><circle cx="28" cy="40" r="5"/><path d="M38 22h6M38 30h6M38 38h4"/>'),
+  PRESENCE: svg('<circle cx="32" cy="36" r="6"/><path d="M20 24a17 17 0 0 1 24 0M14 18a25 25 0 0 1 36 0"/><path d="M32 42v14M24 56h16"/>'),
+  GAS_ALARM: svg('<circle cx="32" cy="34" r="20"/><path d="M32 22v14"/><circle cx="32" cy="44" r="1.5"/><path d="M24 8h16"/>'),
 };
 
 const SKETCH_BY_CATEGORY: Record<string, string> = {

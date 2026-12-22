@@ -2,6 +2,7 @@
 // 登录、启动时挂上后端持久化适配器、定时刷新设备状态、右侧页签面板与各种对话框。
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api/client";
+import { logout } from "./bridge/persistence";
 import { objectsToLayout, roomsOf, type DesignObject } from "./bridge/designAdapter";
 import { addImportedItems, errText, installBackendPersistence, enterSession, loadHouse, login, sendCommand, startPolling } from "./bridge/persistence";
 import { ROOM_COLORS } from "./bridge/presets";
@@ -10,6 +11,8 @@ import { ImportDialog, LoginDialog, ProblemsDialog, RoomNameDialog } from "./com
 import TypeDialog from "./components/TypeDialog";
 import ItemList from "./components/ItemList";
 import TemperatureCare from "./components/TemperatureCare";
+import ScenePanel, { SceneQuickBar } from "./components/ScenePanel";
+import AlertsPanel, { GasBanner } from "./components/AlertsPanel";
 import PropertiesPanel from "./home3d/components/layout/PropertiesPanel";
 import Editor from "./home3d/pages/Editor";
 import { useDesignStore } from "./home3d/store/useDesignStore";
@@ -39,28 +42,56 @@ function RightPanel() {
   const pollError = useHouseStore((s) => s.pollError);
   const listFilter = useHouseStore((s) => s.listFilter);
   const roomVersions = useHouseStore((s) => s.roomVersions);
+  const alertCount = useHouseStore((s) => s.alerts.filter((a) => a.status === "OPEN").length);
   const set = useHouseStore((s) => s.set);
   const objects = useDesignStore((s: Store) => s.objects);
   const selectedIds = useDesignStore((s: Store) => s.selectedIds);
   const layout = useMemo(() => objectsToLayout(objects, roomVersions), [objects, roomVersions]);
   const elder = session?.role === "elder";
 
+  const summary = !useHouseStore(s => s.shared) && !elder;
+  const [habits,setHabits]=useState<import("./api/client").Habit[]>([]);
+  const [habitError,setHabitError]=useState(false);
+  useEffect(()=>{
+    setHabits([]);
+    if(!elder || api.isMock()) return;
+    let active=true, revision=0;
+    const refresh=async()=>{
+      const seq=++revision;
+      try {
+        const data=await api.habits();
+        if(active && seq===revision){setHabits(data);setHabitError(false);}
+      } catch { if(active && seq===revision) setHabitError(true); }
+    };
+    void refresh();
+    const timer=setInterval(refresh,10000);
+    return ()=>{active=false; clearInterval(timer);};
+  },[elder,session?.username]);
+  const unread=alertCount+(elder?habits.filter(h=>!h.accepted).length:0);
+  const alertsLabel = unread ? `提醒 ${unread}` : "提醒";
   const tabs: { key: typeof tab; label: string }[] = elder
     ? [
-        { key: "inspect", label: "设备控制" },
+        { key: "inspect", label: "设备" },
+        { key: "scene", label: "场景" },
         { key: "care", label: "温度关怀" },
+        { key: "alerts", label: alertsLabel },
       ]
     : [
-        { key: "inspect", label: "属性 / 控制" },
-        { key: "list", label: "物品清单" },
-        { key: "care", label: "温度关怀" },
+        { key: "inspect", label: "属性" },
+        { key: "list", label: "清单" },
+        { key: "scene", label: "场景" },
+        { key: "care", label: "温控" },
+        { key: "alerts", label: alertsLabel },
       ];
 
   return (
-    <aside className="right-panel">
+    <aside className="right-panel" style={summary ? {width:"100%",minWidth:0,borderRadius:16,overflow:"hidden"} : undefined}>
+      <div className="ehc">
+        <SceneQuickBar />
+      </div>
       <div className="right-tabs">
-        {tabs.map((t) => (
-          <button key={t.key} className={tab === t.key ? "on" : ""} onClick={() => set({ rightTab: t.key })} data-testid={`tab-${t.key}`}>
+        {tabs.filter(t => !summary || ["care","alerts","scene"].includes(t.key)).map((t) => (
+          <button key={t.key} className={`${tab === t.key ? "on" : ""} ${t.key === "alerts" && unread ? "has-alert" : ""}`} onClick={() => set({ rightTab: t.key })} data-testid={`tab-${t.key}`}>
             {t.label}
           </button>
         ))}
@@ -86,9 +117,19 @@ function RightPanel() {
           />
         </div>
       )}
+      {tab === "scene" && (
+        <div className="right-scroll ehc">
+          <ScenePanel rooms={layout.rooms} />
+        </div>
+      )}
       {tab === "care" && (
         <div className="right-scroll ehc">
           <TemperatureCare rooms={layout.rooms} devices={devices} samples={samples} lastRefresh={lastRefresh} error={pollError} />
+        </div>
+      )}
+      {tab === "alerts" && (
+        <div className="right-scroll ehc">
+          <AlertsPanel habits={habits} changed={setHabits} unavailable={habitError} />
         </div>
       )}
     </aside>
@@ -149,9 +190,9 @@ export default function App() {
     return startPolling();
   }, [session]);
 
-  // 在温度关怀页点选设备时，切到控制页
+  // 在温度关怀 / 场景 / 提醒页点选设备时，切到控制页
   useEffect(() => {
-    if (selectedIds.length && useHouseStore.getState().rightTab === "care") set({ rightTab: "inspect" });
+    if (selectedIds.length && ["care", "scene", "alerts"].includes(useHouseStore.getState().rightTab)) set({ rightTab: "inspect" });
   }, [selectedIds, set]);
 
   useEffect(() => {
@@ -172,10 +213,10 @@ export default function App() {
     const store = useDesignStore.getState();
     const count = roomsOf(store.objects).length;
     store.beginGesture();
-    const room: DesignObject = { id: newId("new-room"), type: "room", name, x: r.x + r.w / 2, y: r.y + r.h / 2, width: r.w, height: r.h, color: ROOM_COLORS[count % ROOM_COLORS.length], zIndex: -1000 + count };
+    const room: DesignObject = { id: newId("new-room"), type: "room", polygon:r.polygon, name, x: r.x + r.w / 2, y: r.y + r.h / 2, width: r.w, height: r.h, color: ROOM_COLORS[count % ROOM_COLORS.length], zIndex: -1000 + count };
     const key = (a: number[], b: number[]) => [a.join(","), b.join(",")].sort().join("|");
     const existing = new Set(store.objects.filter((o: DesignObject) => o.type === "wall" && o.start && o.end).map((o: DesignObject) => key(o.start!, o.end!)));
-    const corners: [number, number][] = [
+    const corners: [number, number][] = r.polygon ? r.polygon.map(([x,y])=>[r.x+x,r.y+y] as [number,number]) : [
       [r.x, r.y],
       [r.x + r.w, r.y],
       [r.x + r.w, r.y + r.h],
@@ -183,7 +224,7 @@ export default function App() {
     ];
     let z = store.objects.reduce((m: number, o: DesignObject) => Math.max(m, o.zIndex ?? 0), 0) + 1;
     const walls: DesignObject[] = corners
-      .map((c, i) => [c, corners[(i + 1) % 4]] as [[number, number], [number, number]])
+      .map((c, i) => [c, corners[(i + 1) % corners.length]] as [[number, number], [number, number]])
       .filter(([a, b]) => !existing.has(key(a, b)))
       .map(([a, b]) => ({ id: newId("new-w"), type: "wall", name: "墙体", start: a, end: b, thickness: 12, zIndex: z++ }));
     useDesignStore.setState((s: Store) => ({ objects: [...s.objects, room, ...walls], selectedIds: [] }));
@@ -203,6 +244,7 @@ export default function App() {
     }
   };
 
+  const shared = useHouseStore(s => s.shared);
   // ---------- 渲染 ----------
   if (!session) {
     return (
@@ -240,12 +282,22 @@ export default function App() {
   if (loading && objects.length === 0) return <div className="ehc splash">正在加载平面图与家具库…</div>;
 
   const layoutRooms = roomsOf(objects);
+  if (!elder && !shared) return <main className="ehc" style={{height:"100vh",overflow:"auto",background:"#0b1120",color:"#e2e8f0",padding:"24px"}}>
+    <div style={{maxWidth:740,margin:"auto"}}>
+      <button className="primary" style={{float:"right"}} onClick={() => void logout()}>退出</button>
+      <h2>居家温度关怀系统</h2>
+      <p style={{margin:"16px 0",color:"#b6c4da"}}>当前为关怀摘要。老人可在「家庭管理」中为你的账号授权查看明细。</p>
+      <GasBanner />
+      <RightPanel />
+    </div>
+  </main>;
 
   return (
     <>
       <Editor onNewType={() => setNewType("")} rightPanel={<RightPanel />} />
 
       {pollError && <div className="ehc banner">{pollError}</div>}
+      <GasBanner />
 
       <div className="ehc">
         {loginOpen && (

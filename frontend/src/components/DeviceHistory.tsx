@@ -25,6 +25,8 @@ export function HistoryPlot({rows, cap, sensor}: {rows: RecordPoint[]; cap: Capa
   const x = (t: number) => first.t === last.t ? 165 : 52 + 250 * (t-first.t)/(last.t-first.t);
   const y = (v: number) => high === low ? 55 : 90 - 70 * (v-low)/(high-low);
   const format = (v: number) => {
+    if (cap.key === "presence") return v ? "有人" : "无人";
+    if (cap.key === "alarm") return v ? "报警" : "正常";
     if (cap.dataType === "bool") return v ? "开" : "关";
     if (cap.dataType === "enum") {
       const option = cap.options?.[v] ?? "";

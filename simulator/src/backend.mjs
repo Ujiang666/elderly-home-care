@@ -7,16 +7,23 @@ export class BackendError extends Error {
   }
 }
 
-export function createClient(baseUrl, username, password) {
+export function createClient(baseUrl, username, password, loginPath = null) {
   const authHeader = "Basic " + Buffer.from(`${username}:${password}`, "utf8").toString("base64");
 
-  async function call(method, path, body) {
+  let session = "";
+  let login;
+  async function call(method, path, body, retry = true) {
+    if (!session && loginPath && path !== loginPath) {
+      login ??= call("POST", loginPath, {}).finally(() => { login = undefined; });
+      await login;
+    }
+    const cookie = session;
     let res;
     try {
       res = await fetch(baseUrl + "/api" + path, {
         method,
         headers: {
-          Authorization: authHeader,
+          ...(cookie ? { Cookie: cookie } : { Authorization: authHeader }),
           Accept: "application/json",
           "X-Requested-With": "XMLHttpRequest",
           ...(body === undefined ? {} : { "Content-Type": "application/json" }),
@@ -28,6 +35,12 @@ export function createClient(baseUrl, username, password) {
       throw new BackendError(0, `无法连接后端 ${baseUrl}（${e.cause?.code ?? e.name}）`, path);
     }
     const text = await res.text();
+    if (path === loginPath && res.ok)
+      session = res.headers.get("set-cookie")?.split(";")[0] ?? "";
+    if (res.status === 401 && retry && cookie) {
+      if (session === cookie) session = "";
+      return call(method,path,body,false);
+    }
     let data = null;
     if (text) {
       try {

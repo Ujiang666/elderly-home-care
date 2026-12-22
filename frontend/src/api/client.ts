@@ -2,6 +2,13 @@
 // - VITE_USE_MOCK=true（默认）：请求交给浏览器内的 MockBackend（与后端同规则），数据存 localStorage；
 // - VITE_USE_MOCK=false：走真实后端 /api（Vite 代理到 127.0.0.1:8080），HTTP Basic 认证。
 import {
+  fromScene,
+  toAlert,
+  toCareSettings,
+  toClimate,
+  toEnvironment,
+  toScene,
+  toSceneExecution,
   isServerId,
   toIso,
   parseJson,
@@ -19,16 +26,21 @@ import {
   type RoomLayoutJson,
 } from "./adapter";
 import { MockBackend } from "./mockBackend";
-import type { CommandResult, CommandStatus, Device, HouseData, Layout, Role, RoomSample, Session } from "../types";
+import { MockWorld } from "./mockWorld";
+import type { CareAlert, CareSettings, ClimateStatus, CommandResult, CommandStatus, Device, EnvironmentInfo, HouseData, Layout, Role, RoomSample, Scene, SceneExecution, Session } from "../types";
 
 const USE_MOCK = (import.meta.env.VITE_USE_MOCK ?? "true") !== "false";
-const MOCK_KEY = "ehc.mock-backend.v2";
+// v3：第 14 周加了场景、提醒、人体存在 / 燃气设备，旧数据不兼容
+const MOCK_KEY = "ehc.mock-backend.v3";
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
     super(message);
   }
 }
+/** 后端还没提供这个接口（第 14 周后端分支未合并时）：页面显示提示，不当作错误 */
+export const isMissingApi = (e: unknown) => e instanceof ApiError && (e.status === 404 || e.status === 405) && /接口不存在|Not Found|No static resource|请求的数据不存在|HTTP 40[45]/i.test(e.message);
+
 /** 并发修改：别人已经保存了更新的版本（需求规格 UC-F1 E5 / UC-F3 E5） */
 export class ConflictError extends ApiError {
   constructor(message = "数据已被他人修改，请刷新后再保存") {
@@ -37,9 +49,31 @@ export class ConflictError extends ApiError {
 }
 
 // ---------------- 传输层 ----------------
+let revision = "";
+export const currentRevision = () => revision;
+export function householdPrefix(){
+  const id=sessionStorage.getItem("home.slot") || "";
+  return /^[1-8]$/.test(id)?"/homes/"+id:"";
+}
+export type HomeEntry={id:number;owner:string;role:"child"|"elder"};
+export async function directory(action:string,body?:object):Promise<any>{
+  const r=await fetch("/api/households"+action,{
+    method:body?"POST":"GET", headers:{"Content-Type":"application/json","X-Requested-With":"XMLHttpRequest"},
+    body:body?JSON.stringify(body):undefined
+  });
+  const data=await r.json();
+  if(!r.ok) throw new Error(errorText(r.status,data));
+  return data;
+}
 let auth: { username: string; password: string } | null = null;
 
 let mock: MockBackend | null = null;
+let world: MockWorld | null = null;
+function mockWorld() {
+  world ??= new MockWorld();
+  return world;
+}
+const worldHandle = (method: string, path: string, body: unknown, user: string) => mockBackend().handle(method, path, body, user);
 function mockBackend() {
   if (!mock) {
     mock = new MockBackend({
@@ -69,7 +103,7 @@ async function request<T>(method: string, path: string, body?: unknown, as?: str
   if (auth) headers.Authorization = "Basic " + btoa(unescape(encodeURIComponent(`${auth.username}:${auth.password}`)));
   let res: Response;
   try {
-    res = await fetch(`/api${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    res = await fetch(householdPrefix()+`/api${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   } catch {
     throw new ApiError(0, "无法连接后端服务，请确认 Spring Boot 已在 8080 端口启动");
   }
@@ -103,8 +137,9 @@ function errorText(status: number, body: unknown): string {
 }
 
 // ---------------- 业务接口 ----------------
-const COMMAND_POLL_MS = 500;
+const COMMAND_POLL_MS = 100;
 const COMMAND_WAIT_MS = 30_000; // 后端 10 s 超时 × 最多 2 次 + 余量
+const SCENE_WAIT_MS = 60_000;
 
 const enc = encodeURIComponent;
 
@@ -138,6 +173,10 @@ export const api = {
   },
 
   async restoreSession(): Promise<Session | null> {
+    if(!USE_MOCK && householdPrefix()){
+      try {await directory("/open",{id:Number(sessionStorage.getItem("home.slot"))});}
+      catch {return null;}
+    }
     if (USE_MOCK) {
       const role = sessionStorage.getItem("ehc.mock.role");
       if (role !== "child" && role !== "elder") return null;
@@ -156,12 +195,28 @@ export const api = {
     auth = null;
   },
 
-  async registerTemplate(body: {code:string; name:string; category:string; defaultWidth:number; defaultHeight:number; deviceType?:string; capabilities?:Record<string, unknown>}) {
+  async deleteTemplate(code:string) {
+    await request("DELETE","/furniture-types/"+enc(code));
+  },
+
+  async registerTemplate(body: {code:string; name:string; category:string; defaultWidth:number; defaultHeight:number; modelHeight:number; elevation:number; deviceType?:string; capabilities?:Record<string, unknown>; sketch?:string}) {
     const row = await request<BackendFurnitureType>("POST", "/furniture-types", body);
     return toFurnitureTypes([row], body.deviceType ? [{code:body.deviceType, capabilitiesJson:JSON.stringify(body.capabilities)}] : [])[0];
   },
 
-  async loadHouse(): Promise<HouseData> {
+  async loadHouse(details = true): Promise<HouseData> {
+    if (!USE_MOCK && details) {
+      const [snapshot,ft,dt,devices] = await Promise.all([
+        request<{revision:string;rooms:BackendRoom[];furniture:BackendFurniture[]}>("GET","/house-layout"),
+        request<BackendFurnitureType[]>("GET","/furniture-types"),
+        request<BackendDeviceType[]>("GET","/device-types"),
+        api.listDevices()
+      ]);
+      const byRoom = new Map(snapshot.rooms.map(r=>[r.id,snapshot.furniture.filter(f=>f.roomId===r.id)]));
+      revision=snapshot.revision;
+      return {types:toFurnitureTypes(ft,dt),layout:toLayout(snapshot.rooms,byRoom),devices};
+    }
+    revision="";
     const [rooms, ftypes, dtypes, devices] = await Promise.all([
       request<BackendRoom[]>("GET", "/rooms"),
       request<BackendFurnitureType[]>("GET", "/furniture-types"),
@@ -169,6 +224,7 @@ export const api = {
       request<BackendDevice[]>("GET", "/devices"),
     ]);
     const furnitureByRoom = new Map<number, BackendFurniture[]>();
+    if (!details) return { types: toFurnitureTypes(ftypes, dtypes), layout: toLayout(rooms, furnitureByRoom), devices: devices.map(toDevice) };
     await Promise.all(
       rooms.map(async (r) => {
         furnitureByRoom.set(r.id, await request<BackendFurniture[]>("GET", `/rooms/${r.id}/furniture`));
@@ -186,6 +242,23 @@ export const api = {
    * 后端没有跨接口事务，中途失败时前面成功的房间已经写入；页面会提示并重新加载。
    */
   async saveHouse(layout: Layout, onProgress?: (text: string) => void): Promise<void> {
+    if (!USE_MOCK) {
+      const rooms=layout.rooms.map(r=>{
+        const id=isServerId(r.id)?Number(r.id):null;
+        const items=layout.furniture.filter(f=>f.roomId===r.id).map(f=>({
+          ...toBackendFurniture(f,r,id??0),id:isServerId(f.id)?Number(f.id):null
+        }));
+        return {id,name:r.name,width:Math.round(r.w),height:Math.round(r.h),items,
+          layout:toRoomLayoutJson(layout,r,(layout.roomVersions[r.id]??0)+1,id??0)};
+      });
+      try { await request("PUT","/house-layout",{revision,rooms}); }
+      catch(e) {
+        if(e instanceof ApiError && e.status===409) throw new ConflictError(e.message);
+        throw e;
+      }
+      return;
+    }
+    // 仅本地 mock 使用逐条保存。
     // 1) 版本检查（全部房间先查完再写，尽量做到要么都写、要么都不写）
     const existing = layout.rooms.filter((r) => isServerId(r.id));
     const remote = await Promise.all(existing.map((r) => request<RoomLayoutJson>("GET", `/rooms/${r.id}/layout`)));
@@ -232,7 +305,8 @@ export const api = {
       const sameLink = (old?.deviceId ?? null) === (body.deviceId ?? null);
       if (old && old.roomId === body.roomId && sameLink) {
         keep.add(f.id);
-        if (old.x !== body.x || old.y !== body.y || old.width !== body.width || old.height !== body.height || old.rotation !== body.rotation || old.name !== body.name)
+        if (old.x !== body.x || old.y !== body.y || old.width !== body.width || old.height !== body.height || old.rotation !== body.rotation || old.name !== body.name ||
+            old.modelHeight !== body.modelHeight || old.elevation !== body.elevation)
           toUpdate.push({ id: f.id, body });
       } else {
         // 新物品，或换了房间 / 改了关联设备（后端 PUT 不支持改 roomId 和 deviceId → 删旧建新）
@@ -260,6 +334,12 @@ export const api = {
     }
   },
 
+  async updateDevice(id: string, name: string, roomId: number) {
+    await request("PUT", `/devices/${enc(id)}`, {name, roomId});
+  },
+  async deleteDevice(id: string) {
+    await request("DELETE", `/devices/${enc(id)}`);
+  },
   async createDevice(roomId: number, type: string, name: string) {
     const defaults: Record<string, object> = { AC: {power:false, mode:"AUTO", targetTemperature:26}, LIGHT:{power:false, brightness:50}, CURTAIN:{position:0} };
     return request("POST", "/devices", { roomId, type, name, state: defaults[type] ?? {} });
@@ -279,7 +359,7 @@ export const api = {
 
   async deviceHistory(deviceId: string, roomId: string, sensor: boolean) {
     if (sensor) {
-      const rows = await request<Array<{sensorId: number; sampledAt: string; temperature: number; humidity: number}>>("GET", `/rooms/${enc(roomId)}/samples`);
+      const rows = await request<Array<{sensorId: number; sampledAt: string; temperature: number; humidity: number}>>("GET", `/rooms/${enc(roomId)}/samples`+(USE_MOCK?"":"?sensorId="+enc(deviceId)));
       return rows.filter(row => String(row.sensorId) === deviceId).reverse().map(row => ({
         time: Date.parse(toIso(row.sampledAt)),
         state: {temperature: row.temperature, humidity: row.humidity} as Record<string, unknown>,
@@ -336,18 +416,129 @@ export const api = {
     if (USE_MOCK) mockBackend().reset();
   },
 
-  /** 仅 mock：页面内代替“设备模拟器”上报两处温湿度，便于演示老人视图 */
+  /** 仅 mock：页面内的简化模拟器（mockWorld.ts）上报温湿度、人体存在、燃气和室外环境 */
   mockSensorTick() {
     if (!USE_MOCK) return;
-    const t = Date.now() / 60000;
-    const post = (sensorId: number, base: number, phase: number) =>
-      mockBackend().handle(
-        "POST",
-        `/api/sensors/${sensorId}/samples`,
-        { temperature: Math.round((base + Math.sin(t + phase) * 0.6) * 10) / 10, humidity: Math.round(50 + Math.cos(t + phase) * 5) },
-        "simulator",
-      );
-    post(3, 18.6, 0); // 主卧
-    post(4, 21.2, 1.7); // 客厅
+    mockWorld().tick(worldHandle);
+  },
+
+  /** 仅 mock：触发演示预设 / 推进模拟时间（真实联调请用模拟器控制台 http://127.0.0.1:5180） */
+  mockPreset(id: string) {
+    if (!USE_MOCK) throw new Error("只有 mock 模式可用，联调请用模拟器控制台");
+    return mockWorld().preset(worldHandle, id);
+  },
+  mockAdvance(minutes: number) {
+    if (!USE_MOCK) throw new Error("只有 mock 模式可用，联调请用模拟器控制台");
+    mockWorld().advance(worldHandle, minutes);
+  },
+  mockStatus() {
+    return USE_MOCK ? mockWorld().status() : null;
+  },
+
+  // ======================= 第 14 周 =======================
+  // 字段约定见 任务与文档/06-第14周接口约定.md；后端没合并前真实模式下这些接口返回 404，页面会提示“后端尚未提供”。
+
+  recommendScenes:()=>request<{added:string[]}>("POST","/scenes/recommend",{}),
+  habits:()=>request<Habit[]>("GET","/habits"),
+  decideHabit:(item:Habit,action:string)=>request<Habit[]>("POST","/habits/"+item.id,{action,demo:item.demo,value:item.value}),
+  lightRoles:()=>request<Record<string,string>>("GET","/lighting-roles"),
+  saveLights:(roles:Record<string,string>)=>request<Record<string,string>>("PUT","/lighting-roles",roles),
+  primary:(id:string,key:string,value:string)=>request("PUT","/rooms/"+enc(id)+"/comfort",{[key]:Number(value)}),
+  async listScenes(): Promise<Scene[]> {
+    return (await request<any[]>("GET", "/scenes")).map(toScene);
+  },
+  async saveScene(scene: Omit<Scene, "id" | "code" | "builtin"> & { id?: string }): Promise<Scene> {
+    const body = fromScene(scene);
+    const row = scene.id ? await request<any>("PUT", `/scenes/${enc(scene.id)}`, body) : await request<any>("POST", "/scenes", body);
+    return toScene(row);
+  },
+  async deleteScene(id: string) {
+    await request("DELETE", `/scenes/${enc(id)}`);
+  },
+  async setSceneEnabled(id: string, enabled: boolean): Promise<Scene> {
+    return toScene(await request<any>("PUT", `/scenes/${enc(id)}/enabled`, { enabled }));
+  },
+  /**
+   * 一键执行：POST 返回执行记录（RUNNING），之后每 0.5 s 读取一次直到结束，逐条回调进度。
+   * 最长等 60 s（含动作延时）；超过后返回当前进度，后端仍会继续执行。
+   */
+  async sceneWarning(id: string) {
+    if (USE_MOCK) return "";
+    return (await request<{warning:string}>("GET", "/scenes/"+enc(id)+"/check")).warning;
+  },
+  async executeScene(id: string, onProgress?: (e: SceneExecution) => void): Promise<SceneExecution> {
+    let exe = toSceneExecution(await request<any>("POST", `/scenes/${enc(id)}/execute`, {}));
+    onProgress?.(exe);
+    const started = Date.now();
+    while (exe.status === "RUNNING" && Date.now() - started < SCENE_WAIT_MS) {
+      await delay(COMMAND_POLL_MS);
+      exe = toSceneExecution(await request<any>("GET", `/scene-executions/${enc(exe.executionId)}`));
+      onProgress?.(exe);
+    }
+    return exe;
+  },
+  async getSceneExecution(executionId: string): Promise<SceneExecution> {
+    return toSceneExecution(await request<any>("GET", `/scene-executions/${enc(executionId)}`));
+  },
+  async sceneExecutions(id: string): Promise<SceneExecution[]> {
+    return (await request<any[]>("GET", `/scenes/${enc(id)}/executions`)).map(toSceneExecution);
+  },
+
+  async climate(roomId: string): Promise<ClimateStatus> {
+    return toClimate(roomId, await request<any>("GET", `/rooms/${enc(roomId)}/temperature-advice`));
+  },
+  /** 手动接管 / 恢复自动控制；minutes 不传则用后端默认接管时长 */
+  async setManualOverride(roomId: string, manualOverride: boolean, minutes?: number) {
+    return request<any>("PUT", `/rooms/${enc(roomId)}/manual-override`, minutes == null ? { manualOverride } : { manualOverride, minutes });
+  },
+  async setComfort(roomId: string, minTemperature: number, maxTemperature: number, season?:string) {
+    return request<any>("PUT", `/rooms/${enc(roomId)}/comfort`, { minTemperature, maxTemperature, season });
+  },
+  async environment(): Promise<EnvironmentInfo> {
+    return toEnvironment(await request<any>("GET", "/environment"));
+  },
+  async careSettings(): Promise<CareSettings> {
+    return toCareSettings(await request<any>("GET", "/care-settings"));
+  },
+  async saveCareSettings(s: CareSettings): Promise<CareSettings> {
+    return toCareSettings(await request<any>("PUT", "/care-settings", s));
+  },
+  async alerts(status: "open" | "all" = "all"): Promise<CareAlert[]> {
+    return (await request<any[]>("GET", `/alerts?status=${status}`)).map(toAlert);
+  },
+  async notifications() {
+    return request<{muted:boolean}>("GET","/notifications");
+  },
+  async mute(muted:boolean) {
+    await request("PUT","/notifications",{muted});
+  },
+  async privacy():Promise<{granted:boolean;preparing?:boolean}> {
+    if (USE_MOCK) return {granted:true};
+    return request<{granted:boolean}>("GET","/privacy");
+  },
+  members:()=>request<{name:string;username:string;granted:boolean}[]>("GET","/family/members"),
+  invite:()=>request<{code:string}>("POST","/family/invite",{}),
+  inviteElder:()=>request<{code:string}>("POST","/family/invite-elder",{}),
+  join:(username:string,password:string,code:string,role:string)=>request<void>("POST","/family/join",{username,password,code,role}),
+  removeMember:(name:string)=>request<void>("DELETE","/family/members/"+enc(name)),
+  undoFalse:(id:string)=>request<void>("DELETE","/alerts/"+enc(id)+"/false-positive"),
+  async share(granted:boolean,username:string) {
+    return request<{granted:boolean}>("PUT","/privacy",{granted,username});
+  },
+  async falsePositive(id:string) {
+    await request("PUT",`/alerts/${enc(id)}/false-positive`,{});
+  },
+  async readAlert(id: string) {
+    await request("PUT", `/alerts/${enc(id)}/read`, {});
+  },
+  /** 房间温湿度历史（最近 100 条，旧 → 新），温度关怀页的趋势图用 */
+  async roomSamples(roomId: string) {
+    const rows = await request<any[]>("GET", `/rooms/${enc(roomId)}/samples`);
+    return rows
+      .map((r) => ({ time: Date.parse(toIso(r.sampledAt)), temperature: Number(r.temperature), humidity: Number(r.humidity) }))
+      .filter((r) => Number.isFinite(r.time))
+      .sort((a, b) => a.time - b.time);
   },
 };
+
+export type Habit={id:number;name:string;temperature:boolean;demo:boolean;value:number;accepted:boolean;evidence:{time:string;value:number}[]};

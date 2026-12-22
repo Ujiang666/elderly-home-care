@@ -15,6 +15,25 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 class SessionTest {
     @LocalServerPort int port;
 
+    @Test void automationRoutesEnforceRoles() throws Exception {
+        var client=HttpClient.newHttpClient();
+        for(String role:new String[]{"elder","child"}) {
+            String token=Base64.getEncoder().encodeToString((role+":session-test-"+role).getBytes(StandardCharsets.UTF_8));
+            var root=URI.create("http://localhost:"+port+"/api/");
+            var request=HttpRequest.newBuilder().header("Authorization","Basic "+token)
+                .header("Content-Type","application/json");
+            var handler=HttpResponse.BodyHandlers.discarding();
+            assertEquals(200,client.send(request.uri(root.resolve("scenes")).GET().build(),handler).statusCode());
+            assertEquals(403,client.send(request.uri(root.resolve("sensors/14/presence"))
+                .POST(HttpRequest.BodyPublishers.ofString("{}")).build(),handler).statusCode());
+            int expected=role.equals("child")?200:403;
+            assertEquals(expected,client.send(request.uri(root.resolve("care-settings"))
+                .PUT(HttpRequest.BodyPublishers.ofString("{\"humidityHigh\":70}")).build(),handler).statusCode());
+            assertEquals(expected,client.send(request.uri(root.resolve("scenes/1/enabled"))
+                .PUT(HttpRequest.BodyPublishers.ofString("{\"enabled\":true}")).build(),handler).statusCode());
+        }
+    }
+
     @Test void loginSurvivesRefreshAndLogoutInvalidatesSession() throws Exception {
         for (String role : new String[]{"child","elder"}) {
             var cookies = new CookieManager(null, CookiePolicy.ACCEPT_ALL);

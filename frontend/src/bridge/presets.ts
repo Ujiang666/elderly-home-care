@@ -19,6 +19,7 @@ const BY_TYPE: Record<string, ModelPreset> = {
   BED: { subType: "bed", depth: 50, color: "#8B5CF6", elevation: 0 },
   SOFA: { subType: "sofa", depth: 85, color: "#6366F1", elevation: 0 },
   TABLE: { subType: "table", depth: 75, color: "#A16207", elevation: 0 },
+  TOILET: { subType: "toilet", depth: 75, color: "#38BDF8", elevation: 0 },
   WARDROBE: { subType: "wardrobe", depth: 200, color: "#7C3AED", elevation: 0 },
 };
 
@@ -34,8 +35,8 @@ const FALLBACK_DEVICE: ModelPreset = { subType: "device", depth: 15, color: "#A5
 
 export function presetFor(t?: FurnitureType): ModelPreset {
   if (!t) return FALLBACK_FURNITURE;
-  if (t.deviceType) return BY_DEVICE[t.deviceType] ?? FALLBACK_DEVICE;
-  return BY_TYPE[t.typeId] ?? FALLBACK_FURNITURE;
+  const base = t.deviceType ? BY_DEVICE[t.deviceType] ?? FALLBACK_DEVICE : BY_TYPE[t.typeId] ?? FALLBACK_FURNITURE;
+  return { ...base, depth: t.modelHeight ?? base.depth, elevation: t.elevation ?? base.elevation };
 }
 
 /** 门窗目录（Home3D 原有的门窗图元，保存在 layout_json 的 doors / windows 里） */

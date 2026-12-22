@@ -15,6 +15,7 @@ import { checkCollision } from '../engine/collisionEngine';
 //         门窗吸附墙体并转成与墙平行；② 右侧面板可由 App 传入（属性/控制、物品清单、温度关怀三个页签）；
 //       ③ 快捷键补充 R / Shift+R 旋转、Ctrl+S 保存；老人视图（readOnly）不显示家具库、不响应编辑快捷键。
 import { useHouseStore, notify } from '../../bridge/useHouseStore';
+import { itemFits } from "../../bridge/polygon";
 import { freeDevice, roomAt, roomsOf } from '../../bridge/geometry';
 import { saveHouse } from '../../bridge/persistence';
 
@@ -74,6 +75,7 @@ function placeFromPalette(dragItem, x, y, altKey) {
     }
   }
 
+  if (room.polygon && !itemFits(room,{x:px,y:py,w,h,rotation:0})) return {error:'物品超出房间轮廓，请调整位置'};
   let deviceId = null;
   if (item.type === 'device') {
     const { devices } = useHouseStore.getState();
@@ -93,7 +95,8 @@ function placeFromPalette(dragItem, x, y, altKey) {
 }
 
 export default function Editor({ rightPanel, onNewType }) {
-  const { viewMode, dragItem, clearPaletteDrag, pan, zoom, isDrawingWall, isDrawingRoom, cancelActiveTool, readOnly } = useUIStore();
+  const empty = useDesignStore(s => s.objects.length === 0);
+  const { isMeasuring, viewMode, dragItem, clearPaletteDrag, pan, zoom, isDrawingWall, isDrawingRoom, cancelActiveTool, readOnly } = useUIStore();
   const { addObject, undo, redo, removeObjects, selectedIds, duplicateSelected, updateObject } = useDesignStore();
   const projectDrop = React.useRef(null);
   const [mousePos, setMousePos] = React.useState({
@@ -218,6 +221,12 @@ export default function Editor({ rightPanel, onNewType }) {
           {!readOnly && <Sidebar onNewType={onNewType} />}
 
           <div className="canvas-container relative" id="canvas-container-inner">
+            {empty && !isDrawingRoom && !isDrawingWall && !dragItem && !isMeasuring && (
+              <div className="empty-home-guide">
+                <strong>{readOnly ? '家庭已创建' : '画出第一个房间'}</strong>
+                <span>{readOnly ? '在「家庭管理」中邀请家人，授权后由家人布置户型。' : '选择左侧「画房间」，在画布上拖出矩形。'}</span>
+              </div>
+            )}
             {viewMode === '3D' && (isDrawingWall || isDrawingRoom) && (
               <div
                 style={{
@@ -237,7 +246,7 @@ export default function Editor({ rightPanel, onNewType }) {
                   fontWeight: 600,
                 }}
               >
-                {isDrawingRoom ? '在地面按住并拖出房间，松开后命名' : '在同一房间的地面依次点击墙的起点和终点'}
+                {isDrawingRoom ? '在地面按住并拖出房间，松开后命名' : '室内点两端画隔墙，空白处依次点转角并回到起点建房间'}
               </div>
             )}
 

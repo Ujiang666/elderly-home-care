@@ -1,3 +1,5 @@
+import {contains} from '../../../bridge/polygon';
+import {useOutline} from '../../../bridge/useOutline';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ZoomIn, ZoomOut, RotateCcw } from 'lucide-react';
 import { useDesignStore } from '../../store/useDesignStore';
@@ -67,6 +69,7 @@ export default function Canvas2D() {
   const obstacles = useMemo(() => objects.filter((o) => o.type === 'wall' || o.type === 'furniture'), [objects]);
 
   const containerRef = useRef(null);
+  const outline=useOutline(isDrawingWall,objects);
   const [isPanning, setIsPanning] = useState(false);
   const [draggingObjId, setDraggingObjId] = useState(null);
   const [drawingWallStart, setDrawingWallStart] = useState(null);
@@ -84,6 +87,8 @@ export default function Canvas2D() {
   const localGuidesRef = useRef([]);
 
   const isPanningRef = useRef(false);
+  const movingLayer = useRef(null);
+  const pendingPan = useRef(null);
   const panStartRef = useRef({ x: 0, y: 0 });
   const draggingObjIdRef = useRef(null);
   const dragOffsetRef = useRef({ x: 0, y: 0 });
@@ -115,6 +120,8 @@ export default function Canvas2D() {
 
   const resetTransientInteraction = useCallback(() => {
     setIsPanning(false);
+    if (pendingPan.current && movingLayer.current) movingLayer.current.style.translate = '';
+    pendingPan.current = null;
     isPanningRef.current = false;
     setDrawingWallStart(null);
     drawingWallStartRef.current = null;
@@ -178,7 +185,7 @@ export default function Canvas2D() {
       }
 
       localGuidesRef.current = guides;
-      setSnapGuides(guides);
+      if (guides.length || useDesignStore.getState().snapGuides?.length) setSnapGuides(guides);
       return { x: rx, y: ry, attachment: result.attachment };
     },
     [engineObjects, setSnapGuides],
@@ -258,6 +265,7 @@ export default function Canvas2D() {
       }
       const existingStart = drawingWallStartRef.current;
 
+      if (!existingStart && outline.advance(nextPoint)) return;
       if (existingStart) {
         const [x1, y1] = existingStart;
         const [x2, y2] = nextPoint;
@@ -415,7 +423,8 @@ export default function Canvas2D() {
             }
           }
 
-          updateObject(activeDraggingObjId, update);
+          if (draggedObj?.x !== finalX || draggedObj?.y !== finalY || 'attachedTo' in update)
+            updateObject(activeDraggingObjId, update);
         }
 
         return;
@@ -485,7 +494,11 @@ export default function Canvas2D() {
       }
 
       if (isPanningRef.current) {
-        setPan({ x: event.clientX - panStartRef.current.x, y: event.clientY - panStartRef.current.y });
+        // Composite the layer during movement and persist one position on release.
+        const x = event.clientX - panStartRef.current.x;
+        const y = event.clientY - panStartRef.current.y;
+        pendingPan.current = { x, y };
+        if (movingLayer.current) movingLayer.current.style.translate = `${x-pan.x}px ${y-pan.y}px`;
         return;
       }
 
@@ -509,7 +522,7 @@ export default function Canvas2D() {
       resizing,
       resizeStart,
       selectionBox,
-      setPan,
+      pan, setPan,
       objects,
       setSnapGuides,
     ],
@@ -572,6 +585,11 @@ export default function Canvas2D() {
       }
 
       if (isPanningRef.current) {
+        if (pendingPan.current) {
+          if (movingLayer.current) movingLayer.current.style.translate = '';
+          setPan(pendingPan.current);
+          pendingPan.current = null;
+        }
         setIsPanning(false);
         isPanningRef.current = false;
         releasePointer(event.pointerId);
@@ -646,8 +664,8 @@ export default function Canvas2D() {
   React.useEffect(() => {
     if (dragItem || !hasActiveInteraction) return undefined;
 
-    const handleWindowMove = (event) => handlePointerMove(event);
-    const handleWindowUp = (event) => handlePointerUp(event);
+    const handleWindowMove = (event) => { if (!containerRef.current?.contains(event.target)) handlePointerMove(event); };
+    const handleWindowUp = (event) => { if (!containerRef.current?.contains(event.target)) handlePointerUp(event); };
 
     window.addEventListener('mousemove', handleWindowMove);
     window.addEventListener('mouseup', handleWindowUp);
@@ -894,7 +912,7 @@ export default function Canvas2D() {
   const deviceById = useMemo(() => new Map(devices.map((d) => [d.deviceId, d])), [devices]);
   const typeById = useMemo(() => new Map(types.map((t) => [t.typeId, t])), [types]);
   const sampleAt = (x, y) => {
-    const room = roomObjects.find((r) => Math.abs(x - r.x) <= r.width / 2 && Math.abs(y - r.y) <= r.height / 2);
+    const room = roomObjects.find((r) => contains({x:r.x-r.width/2,y:r.y-r.height/2,w:r.width,h:r.height,polygon:r.polygon},x,y));
     return room ? samples.find((smp) => smp.roomId === (room.roomId ?? room.id)) : undefined;
   };
   // [本组修改] 文字按缩放反向放大，缩小查看整屋时也看得清
@@ -997,7 +1015,7 @@ export default function Canvas2D() {
           background: isDrawingWall || isDrawingRoom ? 'rgba(124, 58, 237, 0.16)' : 'rgba(11, 15, 26, 0.66)',
           border: isDrawingWall || isDrawingRoom ? '1px solid rgba(124, 58, 237, 0.35)' : '1px solid rgba(148, 163, 184, 0.12)',
           color: 'var(--text-primary)',
-          backdropFilter: 'blur(10px)',
+          backdropFilter: hasActiveInteraction ? 'none' : 'blur(10px)',
           boxShadow: 'var(--shadow-sm)',
           fontSize: '0.74rem',
           fontWeight: 600,
@@ -1059,91 +1077,13 @@ export default function Canvas2D() {
         </button>
       </div>
 
-      {objects.length === 0 && !isDrawingWall && !isDrawingRoom && !dragItem && !readOnly && (
-        <div
-          className="animate-fade-in"
-          style={{
-            position: 'absolute',
-            top: '50%',
-            left: '50%',
-            transform: 'translate(-50%, -50%)',
-            zIndex: 25,
-            textAlign: 'center',
-            pointerEvents: 'none',
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            gap: '16px',
-          }}
-        >
-          <div
-            style={{
-              width: '64px',
-              height: '64px',
-              borderRadius: '20px',
-              background: 'linear-gradient(135deg, rgba(124, 58, 237, 0.12), rgba(99, 102, 241, 0.06))',
-              border: '1px solid rgba(124, 58, 237, 0.2)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              fontSize: '1.5rem',
-              animation: 'pulseGlow 3s ease-in-out infinite',
-            }}
-          >
-            ⌂
-          </div>
-          <div>
-            <div
-              style={{
-                fontSize: '1.1rem',
-                fontWeight: 700,
-                color: 'var(--text-primary)',
-                letterSpacing: '-0.02em',
-                marginBottom: '6px',
-              }}
-            >
-              开始设计
-            </div>
-            <div
-              style={{
-                fontSize: '0.78rem',
-                color: 'var(--text-secondary)',
-                lineHeight: 1.6,
-                maxWidth: '280px',
-              }}
-            >
-              先在左侧“结构”里画房间，再把家具和设备拖到房间里
-            </div>
-          </div>
-          <div
-            style={{
-              display: 'flex',
-              gap: '24px',
-              marginTop: '4px',
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.68rem', color: 'var(--text-muted)', fontWeight: 600 }}>
-              <span style={{ width: '20px', height: '20px', borderRadius: '6px', background: 'rgba(124, 58, 237, 0.1)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '10px' }}>1</span>
-              画房间 / 墙
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.68rem', color: 'var(--text-muted)', fontWeight: 600 }}>
-              <span style={{ width: '20px', height: '20px', borderRadius: '6px', background: 'rgba(124, 58, 237, 0.1)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '10px' }}>2</span>
-              布家具与设备
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.68rem', color: 'var(--text-muted)', fontWeight: 600 }}>
-              <span style={{ width: '20px', height: '20px', borderRadius: '6px', background: 'rgba(124, 58, 237, 0.1)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '10px' }}>3</span>
-              保存后看 3D
-            </div>
-          </div>
-        </div>
-      )}
-
       <div
-        id="canvas-bg"
+        id="canvas-bg" ref={movingLayer}
         className="w-full h-full absolute"
         style={{
           transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
           transformOrigin: '0 0',
+          willChange: isPanning ? 'transform' : 'auto',
           transition: isPanning || draggingObjId || resizing || rotating ? 'none' : 'transform 0.12s ease-out',
         }}
       >
@@ -1192,6 +1132,7 @@ export default function Canvas2D() {
                 top: `${(room.y || 0) - h / 2}px`,
                 width: `${w}px`,
                 height: `${h}px`,
+                clipPath: room.polygon && "polygon("+room.polygon.map(([x,y])=>x+"px "+y+"px").join(",")+")",
                 background: `${color}14`,
                 border: `1px dashed ${color}66`,
               }}
@@ -1199,6 +1140,10 @@ export default function Canvas2D() {
           );
         })}
 
+        {outline.points.length>0 && <svg width="1" height="1" style={{position:'absolute',left:0,top:0,overflow:'visible',pointerEvents:'none',zIndex:500}}>
+          <polyline points={outline.points.map(p=>p.join(',')).join(' ')} stroke="#a78bfa" strokeWidth="5" fill="none"/>
+          <circle cx={outline.points[0][0]} cy={outline.points[0][1]} r="8" fill="#34d399"/>
+        </svg>}
         {snapGuides.map((guide, index) => (
           <div
             key={`${guide.type}-${guide.pos}-${index}`}

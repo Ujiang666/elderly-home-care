@@ -35,3 +35,12 @@ const shutdown = () => {
 };
 process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);
+
+// A per-family simulator must stop even when the Java process is force-closed.
+const parentPid = Number(process.env.SIM_PARENT_PID);
+if (parentPid > 0 && parentPid === process.ppid) {
+  setInterval(() => {
+    try { process.kill(parentPid, 0); }
+    catch (error) { if (error.code === "ESRCH") process.exit(0); }
+  }, 2000).unref();
+}

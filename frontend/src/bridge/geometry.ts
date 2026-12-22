@@ -1,4 +1,5 @@
 // Home3D 编辑器里用到的本项目业务规则（纯函数）：房间、墙体归属、设备自动关联。
+import { overlaps } from "./polygon";
 import { roomsOfWall } from "../api/adapter";
 import type { Device } from "../types";
 import { roomAt, roomsOf, type DesignObject } from "./designAdapter";
@@ -9,7 +10,7 @@ export { roomAt, roomsOf };
 export function checkRoomRect(objects: DesignObject[], r: { x: number; y: number; w: number; h: number }): string | null {
   if (r.w < 100 || r.h < 100) return "房间至少 1 m × 1 m";
   if (r.w > 10000 || r.h > 10000) return "房间边长不能超过 100 m";
-  const overlap = roomsOf(objects).find((o) => r.x < o.x + o.w && o.x < r.x + r.w && r.y < o.y + o.h && o.y < r.y + r.h);
+  const overlap = roomsOf(objects).find((o) => overlaps(r,o));
   return overlap ? `与「${overlap.name}」重叠，请贴边画或换个位置` : null;
 }
 
